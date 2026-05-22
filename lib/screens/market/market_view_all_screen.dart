@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../features/chart/screens/asset_chart_screen.dart';
 import '../../models/quote.dart';
 import '../../models/stock_summary.dart';
 import '../../services/quote_service.dart';
+import '../../theme/app_tokens.dart';
 import '../../utils/crypto_helper.dart';
-import '../../widgets/glass_card.dart';
-import '../../features/chart/screens/asset_chart_screen.dart';
+import '../../widgets/ui/delta_badge.dart';
+import '../../widgets/ui/ticker_avatar.dart';
 
 enum SortCriteria { price, changePercent, volume, marketCap, name }
 
@@ -41,7 +43,6 @@ class _MarketViewAllScreenState extends State<MarketViewAllScreen> {
     super.initState();
     _filteredAssets = widget.assets;
 
-    // Stream live quotes for crypto
     if (widget.isCrypto) {
       final cryptoSymbols = widget.assets
           .map((a) => a.ticker)
@@ -73,7 +74,6 @@ class _MarketViewAllScreenState extends State<MarketViewAllScreen> {
 
   void _applyFilters() {
     setState(() {
-      // Filter by search query
       _filteredAssets = widget.assets.where((asset) {
         if (_searchQuery.isEmpty) return true;
         final query = _searchQuery.toLowerCase();
@@ -81,9 +81,7 @@ class _MarketViewAllScreenState extends State<MarketViewAllScreen> {
             asset.name.toLowerCase().contains(query);
       }).toList();
 
-      // Sort
       _filteredAssets.sort((a, b) {
-        // Get live prices for crypto
         final aPrice = _cryptoQuotes[a.ticker]?.price ?? a.price;
         final bPrice = _cryptoQuotes[b.ticker]?.price ?? b.price;
         final aChange = _cryptoQuotes[a.ticker]?.changePercent ?? a.changePercent;
@@ -119,183 +117,209 @@ class _MarketViewAllScreenState extends State<MarketViewAllScreen> {
     return _ascending ? comparison : -comparison;
   }
 
+  String _sortLabel(SortCriteria criteria) {
+    switch (criteria) {
+      case SortCriteria.changePercent:
+        return 'Change %';
+      case SortCriteria.price:
+        return 'Price';
+      case SortCriteria.volume:
+        return 'Volume';
+      case SortCriteria.marketCap:
+        return 'Market Cap';
+      case SortCriteria.name:
+        return 'Name';
+    }
+  }
+
+  void _selectSort(SortCriteria criteria) {
+    if (_sortBy == criteria) {
+      _ascending = !_ascending;
+    } else {
+      _sortBy = criteria;
+      _ascending = criteria == SortCriteria.name;
+    }
+    _applyFilters();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
+      backgroundColor: AppColors.bg,
       appBar: AppBar(
-        title: Text(widget.isCrypto ? 'All Crypto' : 'All Stocks'),
-        centerTitle: false,
+        backgroundColor: AppColors.bg,
+        surfaceTintColor: Colors.transparent,
+        titleSpacing: 0,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.isCrypto ? 'DIGITAL ASSETS' : 'MARKETS LIST', style: AppText.caps()),
+            const SizedBox(height: 3),
+            Text(widget.isCrypto ? 'All Crypto' : 'All Stocks', style: AppText.h3),
+          ],
+        ),
       ),
       body: Column(
         children: [
-          // Filter Bar
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              children: [
-                // Search Field
-                TextField(
-                  controller: _searchController,
-                  decoration: InputDecoration(
-                    hintText: 'Search by ticker or name...',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear),
-                            onPressed: () {
-                              _searchController.clear();
-                              _searchQuery = '';
-                              _applyFilters();
-                            },
-                          )
-                        : null,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    filled: true,
-                    fillColor: theme.colorScheme.surface,
-                  ),
-                  onChanged: (value) {
-                    _searchQuery = value;
-                    _applyFilters();
-                  },
-                ),
-                const SizedBox(height: 12),
-
-                // Sort Controls
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<SortCriteria>(
-                        initialValue: _sortBy,
-                        decoration: InputDecoration(
-                          labelText: 'Sort by',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          filled: true,
-                          fillColor: theme.colorScheme.surface,
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: SortCriteria.changePercent,
-                            child: Text('Change %'),
-                          ),
-                          DropdownMenuItem(
-                            value: SortCriteria.price,
-                            child: Text('Price'),
-                          ),
-                          DropdownMenuItem(
-                            value: SortCriteria.volume,
-                            child: Text('Volume'),
-                          ),
-                          DropdownMenuItem(
-                            value: SortCriteria.marketCap,
-                            child: Text('Market Cap'),
-                          ),
-                          DropdownMenuItem(
-                            value: SortCriteria.name,
-                            child: Text('Name'),
-                          ),
-                        ],
-                        onChanged: (value) {
-                          if (value != null) {
-                            _sortBy = value;
-                            _applyFilters();
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    IconButton.filledTonal(
-                      icon: Icon(_ascending ? Icons.arrow_upward : Icons.arrow_downward),
-                      onPressed: () {
-                        setState(() {
-                          _ascending = !_ascending;
-                          _applyFilters();
-                        });
-                      },
-                      tooltip: _ascending ? 'Ascending' : 'Descending',
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          // Results Count
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                Text(
-                  '${_filteredAssets.length} ${_filteredAssets.length == 1 ? 'result' : 'results'}',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: Colors.white70,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 8),
-
-          // Asset List
+          _searchBox(),
+          _sortChips(),
+          _columnHeader(),
           Expanded(
             child: _filteredAssets.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.search_off,
-                          size: 64,
-                          color: Colors.white38,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No assets found',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: Colors.white70,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Try a different search term',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: Colors.white54,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
+                ? const _EmptyMarketList()
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.screenPad,
+                      0,
+                      AppSpacing.screenPad,
+                      120,
+                    ),
                     itemCount: _filteredAssets.length,
                     itemBuilder: (context, index) {
                       final asset = _filteredAssets[index];
                       final quote = _cryptoQuotes[asset.ticker];
-
-                      // Use live quote if available
                       final price = quote?.price ?? asset.price;
-                      final changePercent = quote?.changePercent ?? asset.changePercent;
-                      final isPositive = changePercent >= 0;
+                      final changePercent =
+                          quote?.changePercent ?? asset.changePercent;
 
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _AssetListTile(
-                          asset: asset,
-                          price: price,
-                          changePercent: changePercent,
-                          isPositive: isPositive,
-                          isCrypto: widget.isCrypto,
-                          isLive: quote != null,
-                        ),
+                      return _AssetListTile(
+                        asset: asset,
+                        price: price,
+                        changePercent: changePercent,
+                        isCrypto: widget.isCrypto,
+                        isLive: quote != null,
                       );
                     },
                   ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _searchBox() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.screenPad,
+        AppSpacing.sm,
+        AppSpacing.screenPad,
+        AppSpacing.sm,
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(AppRadius.r1),
+          border: Border.all(color: AppColors.line),
+          boxShadow: AppShadow.depth1,
+        ),
+        child: TextField(
+          controller: _searchController,
+          cursorColor: AppColors.accent,
+          style: AppText.bodyStrong,
+          decoration: InputDecoration(
+            hintText: 'Search by ticker or name...',
+            hintStyle: AppText.body.copyWith(color: AppColors.text4),
+            prefixIcon: const Icon(
+              Icons.search_rounded,
+              color: AppColors.accentInk,
+              size: 18,
+            ),
+            suffixIcon: _searchQuery.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: AppColors.text3,
+                      size: 18,
+                    ),
+                    onPressed: () {
+                      _searchController.clear();
+                      _searchQuery = '';
+                      _applyFilters();
+                    },
+                  )
+                : null,
+            border: InputBorder.none,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+          ),
+          onChanged: (value) {
+            _searchQuery = value;
+            _applyFilters();
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _sortChips() {
+    const options = [
+      SortCriteria.changePercent,
+      SortCriteria.price,
+      SortCriteria.volume,
+      SortCriteria.marketCap,
+      SortCriteria.name,
+    ];
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.screenPad,
+        0,
+        AppSpacing.screenPad,
+        AppSpacing.md,
+      ),
+      child: Row(
+        children: [
+          Text('SORT', style: AppText.caps(color: AppColors.text4)),
+          const SizedBox(width: 10),
+          for (final criteria in options) ...[
+            _SortChip(
+              label: _sortLabel(criteria),
+              active: _sortBy == criteria,
+              ascending: _ascending,
+              onTap: () => _selectSort(criteria),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _columnHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.screenPad,
+        0,
+        AppSpacing.screenPad,
+        6,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '${_filteredAssets.length} ${_filteredAssets.length == 1 ? "ASSET" : "ASSETS"}',
+              style: AppText.caps(color: AppColors.text4),
+            ),
+          ),
+          SizedBox(
+            width: 86,
+            child: Text(
+              'PRICE',
+              textAlign: TextAlign.right,
+              style: AppText.caps(color: AppColors.text4),
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 74,
+            child: Text(
+              'CHANGE',
+              textAlign: TextAlign.right,
+              style: AppText.caps(color: AppColors.text4),
+            ),
           ),
         ],
       ),
@@ -307,7 +331,6 @@ class _AssetListTile extends StatelessWidget {
   final StockSummary asset;
   final double price;
   final double changePercent;
-  final bool isPositive;
   final bool isCrypto;
   final bool isLive;
 
@@ -315,19 +338,14 @@ class _AssetListTile extends StatelessWidget {
     required this.asset,
     required this.price,
     required this.changePercent,
-    required this.isPositive,
     required this.isCrypto,
     required this.isLive,
   });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final changeColor = isPositive ? Colors.greenAccent : Colors.redAccent;
-
-    return GlassCard(
-      padding: const EdgeInsets.all(16),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         Navigator.of(context).push(
           MaterialPageRoute(
@@ -340,96 +358,174 @@ class _AssetListTile extends StatelessWidget {
           ),
         );
       },
-      child: Row(
-        children: [
-          // Ticker & Name
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      asset.ticker,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    if (isLive) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: colorScheme.primary,
-                          shape: BoxShape.circle,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        margin: const EdgeInsets.only(bottom: 8),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(AppRadius.r1),
+          border: Border.all(color: AppColors.line),
+        ),
+        child: Row(
+          children: [
+            TickerAvatar(ticker: asset.ticker, size: 36),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        asset.ticker,
+                        style: AppText.mono(
+                          13,
+                          color: AppColors.text,
+                          weight: FontWeight.w700,
                         ),
                       ),
+                      if (isLive) ...[
+                        const SizedBox(width: 6),
+                        const _LiveDot(),
+                      ],
                     ],
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  asset.name,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: Colors.white70,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+                  const SizedBox(height: 3),
+                  Text(
+                    asset.name,
+                    style: AppText.caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
             ),
-          ),
-
-          const SizedBox(width: 16),
-
-          // Price & Change
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                price > 0 ? '\$${price.toStringAsFixed(price < 1 ? 4 : 2)}' : '—',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+            SizedBox(
+              width: 86,
+              child: Text(
+                _formatPrice(price),
+                textAlign: TextAlign.right,
+                style: AppText.price(13, weight: FontWeight.w600),
               ),
-              const SizedBox(height: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: changeColor.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      isPositive ? Icons.arrow_upward : Icons.arrow_downward,
-                      color: changeColor,
-                      size: 12,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '${isPositive ? '+' : ''}${changePercent.toStringAsFixed(2)}%',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: changeColor,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
+            ),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 74,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: DeltaBadge(changePercent: changePercent, fontSize: 10),
               ),
-            ],
-          ),
-
-          const SizedBox(width: 8),
-          Icon(
-            Icons.chevron_right,
-            color: Colors.white54,
-            size: 20,
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }
+}
+
+class _SortChip extends StatelessWidget {
+  final String label;
+  final bool active;
+  final bool ascending;
+  final VoidCallback onTap;
+
+  const _SortChip({
+    required this.label,
+    required this.active,
+    required this.ascending,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: active ? AppColors.accentSoft : AppColors.surface,
+          borderRadius: BorderRadius.circular(AppRadius.chip),
+          border: Border.all(
+            color: active ? AppColors.accentDeep : AppColors.line,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: AppText.label(
+                11,
+                color: active ? AppColors.accentInk : AppColors.text2,
+                weight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+            if (active) ...[
+              const SizedBox(width: 5),
+              Icon(
+                ascending
+                    ? Icons.arrow_upward_rounded
+                    : Icons.arrow_downward_rounded,
+                color: AppColors.accentInk,
+                size: 12,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyMarketList extends StatelessWidget {
+  const _EmptyMarketList();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.search_off_rounded,
+              size: 48,
+              color: AppColors.text4,
+            ),
+            const SizedBox(height: 14),
+            Text('No assets found', style: AppText.h3),
+            const SizedBox(height: 8),
+            Text(
+              'Try a different search term or sort option.',
+              style: AppText.caption,
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveDot extends StatelessWidget {
+  const _LiveDot();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 6,
+      height: 6,
+      decoration: const BoxDecoration(
+        color: AppColors.upInk,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+}
+
+String _formatPrice(double value) {
+  if (value <= 0) return '--';
+  return '\$${value.toStringAsFixed(value < 1 ? 4 : 2)}';
 }
