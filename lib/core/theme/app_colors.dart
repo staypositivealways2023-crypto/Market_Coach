@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 class AppColors {
   AppColors._();
 
-  static const Color background = Color(0xFF0D131A);
-  static const Color card = Color(0xFF111925);
+  static const Color background = Color(0xFF07090D);   // == app_tokens AppColors.bg
+  static const Color card = Color(0xFF10141C);          // == app_tokens AppColors.surface
   static const Color cardHighlight = Color(0xFF1C2733);
-  static const Color accent = Color(0xFF12A28C);
+  static const Color accent = Color(0xFF2DD4BF);        // == app_tokens AppColors.accent
   static const Color accentLight = Color(0xFF1ABFA8);
 
   static const Color positive = Color(0xFF26C281);

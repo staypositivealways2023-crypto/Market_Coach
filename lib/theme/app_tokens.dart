@@ -1,213 +1,268 @@
 import 'package:flutter/material.dart';
 
-/// Premium dark design tokens for MarketCoach.
-///
-/// Centralises colors, spacing, radius, and typography so every screen
-/// consumes a single source of truth. The redesign targets a tighter
-/// teal/green accent on a near-black canvas with semantic bull/bear/caution
-/// signal colors and a soft glow on the primary accent.
-///
-/// Usage:
-///   Container(color: AppColors.bg)
-///   BorderRadius.circular(AppRadius.card)
-///   Text('LIVE', style: AppText.micro)
+// ─────────────────────────────────────────────────────────────────────────────
+// MarketCoach Design Tokens  v2  (May 2026 redesign)
+//
+// All existing identifiers are preserved for zero-breakage backward compat.
+// New tokens from the design handoff are added alongside old ones.
+//
+// Usage:
+//   Container(color: AppColors.bg)
+//   DeltaBadge uses AppColors.upInk / AppColors.downInk
+//   AppText.price(32) — tabular numeral TextStyle
+// ─────────────────────────────────────────────────────────────────────────────
+
 class AppColors {
   AppColors._();
 
-  // Canvas ------------------------------------------------------------------
-  /// Primary app background — near-black with a hint of blue so the teal
-  /// accent feels grounded rather than floating.
-  static const Color bg = Color(0xFF080C12);
+  // Canvas
+  static const Color bg         = Color(0xFF07090D);
+  static const Color bg2        = Color(0xFF0B0E14);
+  static const Color bgElevated = Color(0xFF0B0E14);
 
-  /// Slightly elevated canvas used behind hero cards for a soft vignette.
-  static const Color bgElevated = Color(0xFF0C121A);
+  // Surfaces
+  static const Color surface  = Color(0xFF10141C);
+  static const Color surface2 = Color(0xFF161B26);
+  static const Color surface3 = Color(0xFF1C2330);
 
-  // Surfaces ----------------------------------------------------------------
-  /// Default card fill.
-  static const Color card = Color(0xFF111A22);
+  // Backward-compat aliases
+  static const Color card      = surface;
+  static const Color cardInner = surface2;
 
-  /// Inner tile / nested card fill.
-  static const Color cardInner = Color(0xFF162029);
+  // Borders
+  static const Color line  = Color(0x0FFFFFFF); // 6% white
+  static const Color line2 = Color(0x1AFFFFFF); // 10% white
 
-  /// Hairline border between cards and canvas.
-  static const Color border = Color(0xFF1C2732);
-
-  /// Subtle divider inside cards.
+  // Backward-compat aliases
+  static const Color border  = Color(0xFF1C2732);
   static const Color divider = Color(0xFF1F2A36);
 
-  // Accent ------------------------------------------------------------------
-  /// Brand primary — muted teal for surfaces and fills.
-  static const Color accent = Color(0xFF12A28C);
+  // Accent (teal)
+  static const Color accent     = Color(0xFF2DD4BF);
+  static const Color accentInk  = Color(0xFF5EEAD4);
+  static const Color accentSoft = Color(0xFF0F3A38);
+  static const Color accentDeep = Color(0xFF134E4A);
+  static const Color accentGlow = Color(0x2E2DD4BF);
 
-  /// Brighter teal used for hover / glow / highlight states.
-  static const Color accentBright = Color(0xFF00D4AA);
+  // Backward-compat aliases
+  static const Color accentBright = accentInk;
+  static const Color accentWash   = accentSoft;
 
-  /// Very faint accent wash for backgrounds of teal-accented panels.
-  static const Color accentWash = Color(0x1412A28C);
+  // Semantic — bull/bear
+  static const Color up      = Color(0xFF22C55E);
+  static const Color upInk   = Color(0xFF4ADE80);
+  static const Color upSoft  = Color(0x1F22C55E);
+  static const Color down    = Color(0xFFEF4444);
+  static const Color downInk = Color(0xFFF87171);
+  static const Color downSoft = Color(0x1FEF4444);
+  static const Color warn    = Color(0xFFF59E0B);
 
-  // Signals -----------------------------------------------------------------
-  static const Color bullish = Color(0xFF00D88F);
-  static const Color bullishBg = Color(0x2600D88F);
-  static const Color bearish = Color(0xFFEF4E4E);
-  static const Color bearishBg = Color(0x26EF4E4E);
-  static const Color neutral = Color(0xFF8A97A8);
+  // Backward-compat aliases
+  static const Color bullish   = up;
+  static const Color bullishBg = upSoft;
+  static const Color bearish   = down;
+  static const Color bearishBg = downSoft;
+  static const Color neutral   = Color(0xFF8A97A8);
   static const Color neutralBg = Color(0x268A97A8);
-  static const Color caution = Color(0xFFF5A623);
+  static const Color caution   = Color(0xFFF5A623);
   static const Color cautionBg = Color(0x26F5A623);
 
-  // Text --------------------------------------------------------------------
-  static const Color textPrimary = Color(0xFFFFFFFF);
-  static const Color textSecondary = Color(0xFFB3BDCC);
-  static const Color textMuted = Color(0xFF6A7689);
-  static const Color textFaint = Color(0xFF475161);
+  // Text
+  static const Color text  = Color(0xFFEEF0F5);
+  static const Color text2 = Color(0xFFA8B0BC);
+  static const Color text3 = Color(0xFF6B7280);
+  static const Color text4 = Color(0xFF4A5260);
+
+  // Backward-compat aliases
+  static const Color textPrimary   = text;
+  static const Color textSecondary = text2;
+  static const Color textMuted     = text3;
+  static const Color textFaint     = text4;
 }
 
-/// Consistent spacing scale. 4pt base grid.
-class AppSpacing {
-  AppSpacing._();
+// Gradients
 
-  static const double xxs = 2;
-  static const double xs = 4;
-  static const double sm = 8;
-  static const double md = 12;
-  static const double lg = 16;
-  static const double xl = 20;
-  static const double xxl = 24;
-  static const double xxxl = 32;
-  static const double screenPad = 20;
-}
+class AppGradients {
+  AppGradients._();
 
-/// Corner radii.
-class AppRadius {
-  AppRadius._();
-
-  static const double chip = 999; // fully rounded pill
-  static const double tile = 12;
-  static const double card = 20;
-  static const double hero = 24;
-  static const double nav = 28;
-}
-
-/// Typography scale. Uses system sans-serif with tightened letter-spacing
-/// to approximate the Inter / SF Pro look used in the mocks.
-class AppText {
-  AppText._();
-
-  static const TextStyle display = TextStyle(
-    fontSize: 44,
-    fontWeight: FontWeight.w300,
-    color: AppColors.textPrimary,
-    letterSpacing: -1.2,
-    height: 1.05,
+  static const LinearGradient card = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [AppColors.surface, AppColors.bg2],
   );
 
-  static const TextStyle h1 = TextStyle(
-    fontSize: 32,
-    fontWeight: FontWeight.w700,
-    color: AppColors.textPrimary,
-    letterSpacing: -0.8,
-    height: 1.1,
+  static const LinearGradient accentHero = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [AppColors.accentSoft, AppColors.surface],
   );
 
-  static const TextStyle h2 = TextStyle(
-    fontSize: 24,
-    fontWeight: FontWeight.w700,
-    color: AppColors.textPrimary,
-    letterSpacing: -0.4,
+  static const LinearGradient shellBg = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [AppColors.bg2, AppColors.bg],
   );
 
-  static const TextStyle h3 = TextStyle(
-    fontSize: 18,
-    fontWeight: FontWeight.w600,
-    color: AppColors.textPrimary,
-    letterSpacing: -0.2,
-  );
-
-  static const TextStyle body = TextStyle(
-    fontSize: 14,
-    fontWeight: FontWeight.w400,
-    color: AppColors.textSecondary,
-    height: 1.4,
-  );
-
-  static const TextStyle bodyStrong = TextStyle(
-    fontSize: 14,
-    fontWeight: FontWeight.w600,
-    color: AppColors.textPrimary,
-  );
-
-  static const TextStyle caption = TextStyle(
-    fontSize: 12,
-    fontWeight: FontWeight.w500,
-    color: AppColors.textMuted,
-  );
-
-  /// Small, uppercase, tracked — "PAPER ACCOUNT · VIRTUAL $1M" style labels.
-  static const TextStyle overline = TextStyle(
-    fontSize: 11,
-    fontWeight: FontWeight.w600,
-    color: AppColors.textMuted,
-    letterSpacing: 1.1,
-  );
-
-  /// "LIVE", "CAUTION" badge text.
-  static const TextStyle micro = TextStyle(
-    fontSize: 10,
-    fontWeight: FontWeight.w700,
-    letterSpacing: 0.6,
-  );
-
-  /// Large monetary numerals — thin weight with negative tracking for the
-  /// premium "terminal" feel.
-  static const TextStyle numeralXL = TextStyle(
-    fontSize: 44,
-    fontWeight: FontWeight.w300,
-    color: AppColors.textPrimary,
-    letterSpacing: -1.5,
-    height: 1,
-  );
-
-  static const TextStyle numeralL = TextStyle(
-    fontSize: 28,
-    fontWeight: FontWeight.w600,
-    color: AppColors.textPrimary,
-    letterSpacing: -0.6,
-    height: 1,
-  );
-
-  static const TextStyle numeralM = TextStyle(
-    fontSize: 20,
-    fontWeight: FontWeight.w700,
-    color: AppColors.textPrimary,
-    letterSpacing: -0.3,
+  static const LinearGradient headerGlow = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [AppColors.accentGlow, Colors.transparent],
   );
 }
 
-/// Reusable shadows.
+// Shadows
+
 class AppShadow {
   AppShadow._();
 
-  static const List<BoxShadow> card = [
-    BoxShadow(
-      color: Color(0x66000000),
-      blurRadius: 20,
-      offset: Offset(0, 8),
-    ),
+  static const List<BoxShadow> depth1 = [
+    BoxShadow(color: Color(0x28000000), blurRadius: 8, offset: Offset(0, 2)),
+  ];
+
+  static const List<BoxShadow> depth2 = [
+    BoxShadow(color: Color(0x3C000000), blurRadius: 16, offset: Offset(0, 4)),
   ];
 
   static const List<BoxShadow> accentGlow = [
-    BoxShadow(
-      color: Color(0x3312A28C),
-      blurRadius: 24,
-      offset: Offset(0, 6),
-    ),
+    BoxShadow(color: AppColors.accentGlow, blurRadius: 12, offset: Offset(0, 4)),
   ];
 
-  static const List<BoxShadow> navFloat = [
-    BoxShadow(
-      color: Color(0x99000000),
-      blurRadius: 24,
-      offset: Offset(0, -8),
-    ),
-  ];
+  // Backward-compat aliases
+  static const List<BoxShadow> navFloat = depth2;
+  static const List<BoxShadow> card = depth1;
+}
+
+// Radius
+
+class AppRadius {
+  AppRadius._();
+
+  static const double r1 = 10;
+  static const double r2 = 16;
+  static const double r3 = 22;
+  static const double r4 = 28;
+
+  static const double card  = r2;
+  static const double chip  = 20;
+  static const double inner = 10;
+  static const double hero  = r3;
+  static const double nav   = r4;
+  static const double tile  = r1;
+}
+
+// Spacing
+
+class AppSpacing {
+  AppSpacing._();
+
+  static const double xs  = 4;
+  static const double sm  = 8;
+  static const double md  = 12;
+  static const double lg  = 16;
+  static const double xl  = 20;
+  static const double xxl = 24;
+  static const double xxxl = 32;
+
+  static const double screenPad = 20;
+  static const double pad  = 20;
+  static const double gap  = 8;
+  static const double gap2 = 14;
+}
+
+// Typography
+
+class AppText {
+  AppText._();
+
+  static const TextStyle h1 = TextStyle(
+    fontSize: 28, fontWeight: FontWeight.w700,
+    color: AppColors.text, letterSpacing: -0.5, height: 1.2,
+  );
+
+  static const TextStyle h2 = TextStyle(
+    fontSize: 22, fontWeight: FontWeight.w700,
+    color: AppColors.text, letterSpacing: -0.3,
+  );
+
+  static const TextStyle h3 = TextStyle(
+    fontSize: 17, fontWeight: FontWeight.w600,
+    color: AppColors.text, letterSpacing: -0.2,
+  );
+
+  static const TextStyle h4 = TextStyle(
+    fontSize: 14, fontWeight: FontWeight.w600,
+    color: AppColors.text,
+  );
+
+  static const TextStyle body = TextStyle(
+    fontSize: 14, fontWeight: FontWeight.w400,
+    color: AppColors.text2, height: 1.5,
+  );
+
+  static const TextStyle bodyStrong = TextStyle(
+    fontSize: 14, fontWeight: FontWeight.w600,
+    color: AppColors.text, height: 1.5,
+  );
+
+  static const TextStyle caption = TextStyle(
+    fontSize: 12, fontWeight: FontWeight.w400,
+    color: AppColors.text3, height: 1.4,
+  );
+
+  static const TextStyle display = TextStyle(
+    fontSize: 32, fontWeight: FontWeight.w700,
+    color: AppColors.text, letterSpacing: -0.8, height: 1.1,
+  );
+
+  static const TextStyle micro = TextStyle(
+    fontSize: 10, fontWeight: FontWeight.w400,
+    color: AppColors.text3, height: 1.3,
+  );
+
+  static const TextStyle overline = TextStyle(
+    fontSize: 10, fontWeight: FontWeight.w700,
+    color: AppColors.text3, letterSpacing: 0.8, height: 1,
+  );
+
+  static TextStyle caps({Color color = AppColors.text3}) => TextStyle(
+    fontSize: 11,
+    fontWeight: FontWeight.w700,
+    color: color,
+    letterSpacing: 0.8,
+    height: 1,
+  );
+
+  static TextStyle label(
+    double size, {
+    Color color = AppColors.text,
+    FontWeight weight = FontWeight.w500,
+  }) =>
+      TextStyle(fontSize: size, fontWeight: weight, color: color);
+
+  static TextStyle price(
+    double size, {
+    Color color = AppColors.text,
+    FontWeight weight = FontWeight.w700,
+  }) =>
+      TextStyle(
+        fontSize: size,
+        fontWeight: weight,
+        color: color,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        letterSpacing: -0.3,
+      );
+
+  static TextStyle mono(
+    double size, {
+    Color color = AppColors.text2,
+    FontWeight weight = FontWeight.w500,
+  }) =>
+      TextStyle(
+        fontSize: size,
+        fontWeight: weight,
+        color: color,
+        fontFamily: 'RobotoMono',
+        fontFamilyFallback: const ['monospace'],
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
 }

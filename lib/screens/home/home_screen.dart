@@ -8,12 +8,18 @@ import '../../data/mock_data.dart';
 import '../../models/market_index.dart';
 import '../../models/quote.dart';
 import '../../models/stock_summary.dart';
+import '../../providers/candle_provider.dart';
 import '../../providers/watchlist_service_provider.dart';
 import '../../services/quote_service.dart';
+import '../../theme/app_tokens.dart';
 import '../../widgets/glass_card.dart';
-import '../../widgets/iq_score_card.dart';
+import '../../widgets/common/mini_sparkline.dart';
+import '../../widgets/ui/delta_badge.dart';
+import '../../widgets/ui/iq_ring_card.dart';
+import '../../widgets/ui/portfolio_hero_card.dart';
+import '../../widgets/ui/section_header.dart';
+import '../../widgets/ui/ticker_avatar.dart';
 import '../learn/learn_screen.dart';
-import '../profile/profile_screen.dart';
 import '../../features/chart/screens/asset_chart_screen.dart';
 
 // ── Ticker symbols used as live index proxies ──────────────────────────────────
@@ -179,11 +185,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   // ── Build live MarketIndex list from index quotes ───────────────────────────
 
   List<MarketIndex> _buildIndexList() {
-    // Build a per-ticker mock map so we can fall back individually.
-    // This ensures all 4 cards always appear while live quotes are loading.
-    final mockMap = <String, MarketIndex>{
-      for (final m in [...mockIndices, ...mockCryptoIndices]) m.ticker: m,
-    };
     const tickers = ['SPY', 'QQQ', 'BTC', 'ETH'];
     return tickers.map((t) {
       final q = _indexQuotes[t];
@@ -196,41 +197,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           changePercent: q.changePercent,
         );
       }
-      // Fall back to mock while quote is loading or unavailable.
-      return mockMap[t] ??
-          MarketIndex(name: t, ticker: t, value: 0, changePercent: 0);
+      return MarketIndex(
+        name: _indexNames[t] ?? t,
+        ticker: t,
+        value: 0,
+        changePercent: 0,
+      );
     }).toList();
   }
 
   // ── Derived sentiment from live index quotes ────────────────────────────────
 
-  String _sentimentLabel(double change) {
-    if (change > 1.0) return 'Bullish';
-    if (change > 0.2) return 'Leaning Bullish';
-    if (change < -1.0) return 'Bearish';
-    if (change < -0.2) return 'Leaning Bearish';
-    return 'Neutral';
-  }
 
-  Color _sentimentColor(double change) {
-    if (change > 0.2) return Colors.green[400]!;
-    if (change < -0.2) return Colors.red[400]!;
-    return Colors.amber[400]!;
-  }
-
-  String _volatilityLabel(List<MarketIndex> indices) {
-    final maxChange = indices.fold<double>(
-        0, (m, idx) => idx.changePercent.abs() > m ? idx.changePercent.abs() : m);
-    if (maxChange > 2.5) return 'High — stay cautious, size down';
-    if (maxChange > 1.2) return 'Medium — balanced approach';
-    return 'Low — steady environment';
-  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
     // React to Firestore watchlist changes — re-subscribe to quote streams.
     ref.listen<AsyncValue<Set<String>>>(watchlistSymbolsProvider, (prev, next) {
       next.whenData((symbols) {
@@ -256,16 +237,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
     }
 
-    // Live index data (falls back to mock if not yet loaded)
+    // Live index data; unresolved quotes render as unavailable.
     final liveMarkets = _buildIndexList();
-    final stockIndices =
-        liveMarkets.where((m) => m.ticker == 'SPY' || m.ticker == 'QQQ').toList();
-    final cryptoIndices =
-        liveMarkets.where((m) => m.ticker == 'BTC' || m.ticker == 'ETH').toList();
-    final stockChange = _averageChange(
-        stockIndices.isEmpty ? mockIndices : stockIndices);
-    final cryptoChange = _averageChange(
-        cryptoIndices.isEmpty ? mockCryptoIndices : cryptoIndices);
 
     // Greeting — use Firebase auth display name
     final user = FirebaseAuth.instance.currentUser;
@@ -274,129 +247,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
+        // ── 1. Header: date + greeting + search/bell icons ─────────────────
+        SliverToBoxAdapter(
+          child: _HomeHeader(firstName: firstName),
+        ),
+
+        // ── 2. Portfolio hero card (paper account) ─────────────────────────
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: PortfolioHeroCard(),
+          ),
+        ),
+
+        // ── 3. Market Pulse — live dot header + 2×2 grid ──────────────────
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _LiveMarketsStrip(
-                  markets: liveMarkets,
-                  colorScheme: colorScheme,
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _MarketOverviewCard(
-                        title: 'Stocks overview',
-                        change: stockChange,
-                        accentColor: colorScheme.primary,
-                        toneLabel: _sentimentLabel(stockChange),
-                        toneColor: _sentimentColor(stockChange),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _MarketOverviewCard(
-                        title: 'Crypto overview',
-                        change: cryptoChange,
-                        accentColor: Colors.deepPurple,
-                        toneLabel: _sentimentLabel(cryptoChange),
-                        toneColor: _sentimentColor(cryptoChange),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Hi, $firstName',
-                            style: theme.textTheme.headlineMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            "Here's your market coach for today.",
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: Colors.white70,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.account_circle_outlined,
-                          color: Colors.white54, size: 28),
-                      tooltip: 'Profile',
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                            builder: (_) => const ProfileScreen()),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const IQScoreCard(),
-                const SizedBox(height: 20),
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            'Market overview',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          const Icon(Icons.info_outline, size: 18, color: Colors.white54),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Text('Overall sentiment:', style: theme.textTheme.bodyMedium),
-                          const SizedBox(width: 8),
-                          Text(
-                            _sentimentLabel(_averageChange(liveMarkets)),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: _sentimentColor(_averageChange(liveMarkets)),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Volatility: ${_volatilityLabel(liveMarkets)}',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: Colors.white70,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Text(
-                  'Your watchlist',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-            ),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            child: _MarketPulseSection(markets: liveMarkets),
+          ),
+        ),
+
+        // ── 5. Watchlist header ────────────────────────────────────────────
+        const SliverToBoxAdapter(
+          child: SectionHeader(
+            title: 'Watchlist',
+            padding: EdgeInsets.fromLTRB(20, 14, 20, 4),
           ),
         ),
         if (_loading)
@@ -412,17 +288,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
               child: Column(
                 children: [
-                  Icon(Icons.bookmark_add_outlined, size: 40, color: Colors.white38),
+                  Icon(Icons.bookmark_add_outlined, size: 40, color: AppColors.text4),
                   const SizedBox(height: 10),
                   Text(
                     'Your watchlist is empty',
-                    style: TextStyle(color: Colors.white54, fontSize: 15, fontWeight: FontWeight.w500),
+                    style: AppText.label(15, color: AppColors.text2),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     'Tap the ♡ on any stock or crypto to add it here.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white38, fontSize: 13),
+                    style: AppText.body.copyWith(fontSize: 13),
                   ),
                 ],
               ),
@@ -438,14 +314,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
                   if (quote == null && failure == null) {
                     return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                       child: _WatchlistSkeletonCard(symbol: symbol),
                     );
                   }
 
                   if (quote == null) {
                     return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                       child: _WatchlistUnavailableCard(
                         symbol: symbol,
                         message: failure ?? 'Quote unavailable',
@@ -480,15 +356,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     key: ValueKey(symbol),
                     direction: DismissDirection.endToStart,
                     background: Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                       decoration: BoxDecoration(
-                        color: Colors.red.shade900.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(14),
+                        color: AppColors.downSoft,
+                        borderRadius: BorderRadius.circular(AppRadius.card),
                       ),
                       alignment: Alignment.centerRight,
                       padding: const EdgeInsets.only(right: 20),
                       child: const Icon(Icons.bookmark_remove_outlined,
-                          color: Colors.redAccent, size: 22),
+                          color: AppColors.downInk, size: 22),
                     ),
                     confirmDismiss: (_) async {
                       final svc = ref.read(watchlistServiceProvider);
@@ -496,16 +372,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       return true;
                     },
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                       child: StockCard(stock: liveStock),
                     ),
                   );
                 },
               ),
-        SliverToBoxAdapter(
+        // ── 6. Investor IQ ring card ──────────────────────────────────────
+        const SliverToBoxAdapter(
+          child: SectionHeader(
+            title: 'Investor IQ',
+            padding: EdgeInsets.fromLTRB(20, 14, 20, 8),
+          ),
+        ),
+        const SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-            child: const TodayLessonCard(),
+            padding: EdgeInsets.symmetric(horizontal: 20),
+            child: IQRingCard(),
+          ),
+        ),
+
+        // ── 7. Today's Lesson card ─────────────────────────────────────────
+        const SliverToBoxAdapter(
+          child: SectionHeader(
+            title: "Today's Lesson",
+            padding: EdgeInsets.fromLTRB(20, 14, 20, 8),
+          ),
+        ),
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 120),
+            child: TodayLessonCard(),
           ),
         ),
       ],
@@ -526,204 +423,348 @@ String _extractFirstName(User? user) {
   return 'there';
 }
 
-double _averageChange(List<MarketIndex> markets) {
-  if (markets.isEmpty) return 0;
-  final total = markets.fold<double>(0, (sum, item) => sum + item.changePercent);
-  return total / markets.length;
+String _greeting() {
+  final h = DateTime.now().hour;
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
-double _normalizedChange(double changePercent) =>
-    ((changePercent + 4) / 8).clamp(0.0, 1.0);
+String _dateLabel() {
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  const days = [
+    'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  ];
+  final now = DateTime.now();
+  final month = months[now.month - 1];
+  final day = days[now.weekday - 1];
+  return '${now.day} $month · $day';
+}
 
 // ── Widgets ────────────────────────────────────────────────────────────────────
 
-class _LiveMarketsStrip extends StatelessWidget {
-  final List<MarketIndex> markets;
-  final ColorScheme colorScheme;
+// ── Home header ───────────────────────────────────────────────────────────────
+// JSX: date + greeting + search icon + bell icon (top-right).
 
-  const _LiveMarketsStrip({required this.markets, required this.colorScheme});
+class _HomeHeader extends StatelessWidget {
+  final String firstName;
 
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 126,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        itemBuilder: (context, index) {
-          final market = markets[index];
-          final changeColor =
-              market.isPositive ? Colors.green[600]! : Colors.red[600]!;
-          return _LiveMarketCard(
-            market: market,
-            changeColor: changeColor,
-            accent: colorScheme.primary,
-          );
-        },
-        separatorBuilder: (_, _) => const SizedBox(width: 12),
-        itemCount: markets.length,
-      ),
-    );
-  }
-}
-
-class _LiveMarketCard extends StatelessWidget {
-  final MarketIndex market;
-  final Color changeColor;
-  final Color accent;
-
-  const _LiveMarketCard({
-    required this.market,
-    required this.changeColor,
-    required this.accent,
-  });
+  const _HomeHeader({required this.firstName});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return GlassCard(
-      width: 180,
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 44, 20, 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: changeColor,
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                        color: changeColor.withValues(alpha: 0.4),
-                        blurRadius: 8,
-                        spreadRadius: 1)
-                  ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _dateLabel().toUpperCase(),
+                  style: AppText.mono(11,
+                          color: AppColors.text3, weight: FontWeight.w600)
+                      .copyWith(letterSpacing: 1.5),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Text('Live',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                      color: accent, fontWeight: FontWeight.w600)),
-              const Spacer(),
-              Icon(Icons.show_chart, size: 16, color: accent),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(market.ticker,
-              style: theme.textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 2),
-          Text(market.name,
-              style: theme.textTheme.bodySmall?.copyWith(color: Colors.white70)),
-          const Spacer(),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: Text(
-                  market.value >= 10000
-                      ? '\$${(market.value / 1000).toStringAsFixed(1)}K'
-                      : '\$${market.value.toStringAsFixed(market.value < 10 ? 4 : 2)}',
-                  style: theme.textTheme.titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                const SizedBox(height: 4),
+                RichText(
+                  text: TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '${_greeting()}, ',
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.text,
+                          letterSpacing: -0.6,
+                          height: 1.2,
+                        ),
+                      ),
+                      TextSpan(
+                        text: firstName,
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.accentInk,
+                          letterSpacing: -0.6,
+                          height: 1.2,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Text(
-                '${market.isPositive ? '+' : ''}${market.changePercent.toStringAsFixed(2)}%',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                    color: changeColor, fontWeight: FontWeight.w600),
-              ),
-            ],
+              ],
+            ),
           ),
+          const SizedBox(width: 12),
+          // Search icon button
+          _IconCircleButton(
+            icon: Icons.search_rounded,
+            onTap: () {},
+          ),
+          const SizedBox(width: 8),
+          // Bell icon button with accent dot
+          _BellButton(),
         ],
       ),
     );
   }
 }
 
-class _MarketOverviewCard extends StatelessWidget {
-  final String title;
-  final double change;
-  final Color accentColor;
-  final String toneLabel;
-  final Color toneColor;
+class _IconCircleButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
 
-  const _MarketOverviewCard({
-    required this.title,
-    required this.change,
-    required this.accentColor,
-    required this.toneLabel,
-    required this.toneColor,
-  });
+  const _IconCircleButton({required this.icon, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final changeColor = change >= 0 ? Colors.green[600]! : Colors.red[600]!;
-    final normalized = _normalizedChange(change);
-
-    return GlassCard(
-      color: accentColor.withValues(alpha: 0.15),
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title,
-              style: theme.textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 6),
-          Text(toneLabel,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: toneColor, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 10),
-          _ChangeBar(normalizedValue: normalized, fillColor: changeColor),
-          const SizedBox(height: 8),
-          Text(
-            '${change >= 0 ? '+' : ''}${change.toStringAsFixed(2)}% today',
-            style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600, color: changeColor),
-          ),
-        ],
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          shape: BoxShape.circle,
+          border: Border.all(color: AppColors.line2),
+        ),
+        child: Icon(icon, color: AppColors.text2, size: 18),
       ),
     );
   }
 }
 
-class _ChangeBar extends StatelessWidget {
-  final double normalizedValue;
-  final Color fillColor;
-
-  const _ChangeBar({required this.normalizedValue, required this.fillColor});
-
+class _BellButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 12,
-      child: Stack(
-        children: [
-          Container(
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            shape: BoxShape.circle,
+            border: Border.all(color: AppColors.line2),
+          ),
+          child: const Icon(Icons.notifications_outlined,
+              color: AppColors.text2, size: 18),
+        ),
+        // Accent dot
+        Positioned(
+          top: 7,
+          right: 7,
+          child: Container(
+            width: 6,
+            height: 6,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              gradient: LinearGradient(
-                colors: [
-                  Colors.red.withValues(alpha: 0.3),
-                  Colors.amber.withValues(alpha: 0.4),
-                  Colors.green.withValues(alpha: 0.3),
+              color: AppColors.accent,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.accent.withValues(alpha: 0.6),
+                  blurRadius: 4,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ── Market Pulse section ──────────────────────────────────────────────────────
+// Full section: live-dot header row + 2×2 grid.
+
+class _MarketPulseSection extends StatelessWidget {
+  final List<MarketIndex> markets;
+
+  const _MarketPulseSection({required this.markets});
+
+  String _marketTime() {
+    final now = DateTime.now();
+    final h = now.hour.toString().padLeft(2, '0');
+    final m = now.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Header row: live dot + label + divider line + time
+        Row(
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: AppColors.upInk,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.upInk.withValues(alpha: 0.6),
+                    blurRadius: 5,
+                    spreadRadius: 1,
+                  ),
                 ],
               ),
             ),
-          ),
-          FractionallySizedBox(
-            widthFactor: normalizedValue,
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(999),
-                color: fillColor.withValues(alpha: 0.7),
-              ),
+            const SizedBox(width: 7),
+            Text(
+              'MARKET PULSE',
+              style: AppText.caps(color: AppColors.text2),
             ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Container(height: 1, color: AppColors.line),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _marketTime(),
+              style: AppText.mono(10, color: AppColors.text3),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        // 2×2 grid
+        _MarketPulseGrid(markets: markets),
+      ],
+    );
+  }
+}
+
+// ── Market Pulse 2×2 grid ─────────────────────────────────────────────────────
+// Matches design: each index card has ticker + name + inline sparkline + price + delta.
+
+class _MarketPulseGrid extends StatelessWidget {
+  final List<MarketIndex> markets;
+
+  const _MarketPulseGrid({required this.markets});
+
+  @override
+  Widget build(BuildContext context) {
+    // Always show exactly 4 slots. Missing live quotes render as unavailable.
+    final slots = ['SPY', 'QQQ', 'BTC', 'ETH'];
+    final byTicker = {for (final m in markets) m.ticker: m};
+
+    final items = slots.map((t) {
+      return byTicker[t] ??
+          MarketIndex(
+            ticker: t,
+            name: t == 'BTC' ? 'Bitcoin' : t == 'ETH' ? 'Ethereum' : t,
+            value: 0,
+            changePercent: 0,
+          );
+    }).toList();
+
+    return GridView.count(
+      crossAxisCount: 2,
+      shrinkWrap: true,
+      padding: EdgeInsets.zero,
+      physics: const NeverScrollableScrollPhysics(),
+      crossAxisSpacing: 9,
+      mainAxisSpacing: 9,
+      childAspectRatio: 1.7,
+      children: items.map((m) => _PulseTile(market: m)).toList(),
+    );
+  }
+}
+
+class _PulseTile extends ConsumerWidget {
+  final MarketIndex market;
+
+  const _PulseTile({required this.market});
+
+  String _fmtPrice(double v) {
+    if (v <= 0) return '--';
+    if (v == 0) return '—';
+    if (v >= 10000) return '\$${(v / 1000).toStringAsFixed(1)}K';
+    if (v >= 1000) return '\$${v.toStringAsFixed(0)}';
+    if (v < 10) return '\$${v.toStringAsFixed(4)}';
+    return '\$${v.toStringAsFixed(2)}';
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isUp = market.changePercent >= 0;
+    final deltaColor = isUp ? AppColors.upInk : AppColors.downInk;
+
+    // Use real candle closes from Firestore. If unavailable, hide sparkline.
+    final candlesAsync = ref.watch(
+      candleStreamProvider((symbol: market.ticker, limit: 20)),
+    );
+    final realSpark = candlesAsync.valueOrNull
+        ?.where((c) => c.close > 0)
+        .map((c) => c.close)
+        .toList();
+    final hasSpark = realSpark != null && realSpark.length >= 2;
+
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Top row: ticker + name | sparkline (only when real data available)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      market.ticker,
+                      style: AppText.mono(11,
+                          color: AppColors.text, weight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      market.name,
+                      style: AppText.micro,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              if (hasSpark)
+                MiniSparkline(
+                  values: realSpark!,
+                  color: deltaColor,
+                  filled: true,
+                  size: const Size(44, 20),
+                  strokeWidth: 1.4,
+                ),
+            ],
+          ),
+          const Spacer(),
+          // Bottom row: price | delta
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(_fmtPrice(market.value), style: AppText.price(15)),
+              if (market.value > 0)
+                DeltaBadge(changePercent: market.changePercent, fontSize: 10)
+              else
+                Text(
+                  'Unavailable',
+                  style: AppText.mono(
+                    10,
+                    color: AppColors.text4,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -733,7 +774,7 @@ class _ChangeBar extends StatelessWidget {
 
 // ── Stock watchlist card ───────────────────────────────────────────────────────
 
-class StockCard extends StatelessWidget {
+class StockCard extends ConsumerWidget {
   final StockSummary stock;
 
   const StockCard({super.key, required this.stock});
@@ -753,15 +794,20 @@ class StockCard extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final changeColor =
-        stock.isPositive ? Colors.green[600] : Colors.red[600];
+  Widget build(BuildContext context, WidgetRef ref) {
     final sentiment = _sentimentLabel(stock.changePercent);
     final sentimentColor = _sentimentColor(stock.changePercent);
+    final candlesAsync = ref.watch(
+      candleStreamProvider((symbol: stock.ticker, limit: 24)),
+    );
+    final sparkValues = candlesAsync.valueOrNull
+        ?.where((c) => c.close > 0)
+        .map((c) => c.close)
+        .toList();
+    final hasSpark = sparkValues != null && sparkValues.length >= 2;
 
     return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => AssetChartScreen(stock: stock),
@@ -769,27 +815,25 @@ class StockCard extends StatelessWidget {
       ),
       child: Row(
         children: [
+          // Ticker avatar
+          TickerAvatar(ticker: stock.ticker, size: 40),
+          const SizedBox(width: 12),
+          // Name + ticker
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Text(
-                      stock.ticker,
-                      style: theme.textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(width: 8),
+                    Text(stock.ticker, style: AppText.label(14)),
+                    const SizedBox(width: 7),
                     // Sentiment chip
                     Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
                         color: sentimentColor.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(
-                            color: sentimentColor.withValues(alpha: 0.35)),
+                        borderRadius: BorderRadius.circular(AppRadius.r1),
+                        border: Border.all(color: sentimentColor.withValues(alpha: 0.35)),
                       ),
                       child: Text(
                         sentiment,
@@ -803,28 +847,31 @@ class StockCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  stock.name,
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: Colors.white70),
-                ),
+                Text(stock.name, style: AppText.body.copyWith(fontSize: 12)),
               ],
             ),
           ),
+          const SizedBox(width: 10),
+          if (hasSpark) ...[
+            MiniSparkline(
+              values: sparkValues!,
+              color: sentimentColor,
+              filled: true,
+              size: const Size(60, 30),
+              strokeWidth: 1.5,
+            ),
+            const SizedBox(width: 10),
+          ],
+          // Price + delta
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
                 '\$${stock.price.toStringAsFixed(stock.price < 1 ? 4 : 2)}',
-                style: theme.textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w600),
+                style: AppText.price(15),
               ),
-              const SizedBox(height: 4),
-              Text(
-                '${stock.isPositive ? '+' : ''}${stock.changePercent.toStringAsFixed(2)}%',
-                style: theme.textTheme.bodySmall?.copyWith(
-                    color: changeColor, fontWeight: FontWeight.w600),
-              ),
+              const SizedBox(height: 5),
+              DeltaBadge(changePercent: stock.changePercent, fontSize: 11),
             ],
           ),
         ],
@@ -838,63 +885,66 @@ class TodayLessonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    return GlassCard(
-      color: colorScheme.primary,
-      padding: const EdgeInsets.all(18),
+    return GestureDetector(
       onTap: () => Navigator.of(context)
           .push(MaterialPageRoute(builder: (_) => const LearnScreen())),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Learning Centre',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: Colors.white70)),
-                const SizedBox(height: 6),
-                Text(
-                  'Browse lessons & build your edge',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                      color: Colors.white, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          gradient: AppGradients.accentHero,
+          borderRadius: BorderRadius.circular(AppRadius.hero),
+          border: Border.all(color: AppColors.accentDeep, width: 1),
+          boxShadow: AppShadow.accentGlow,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('LEARNING CENTRE', style: AppText.caps(color: AppColors.accentInk)),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Browse lessons & build your edge',
+                    style: AppText.h3.copyWith(color: AppColors.text),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.school_outlined,
-                          size: 14, color: Colors.white),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Beginner · Intermediate · Advanced',
-                        style: theme.textTheme.bodySmall
-                            ?.copyWith(color: Colors.white),
-                      ),
-                    ],
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.accentGlow,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppColors.accentDeep),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.school_outlined,
+                            size: 14, color: AppColors.accentInk),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Beginner · Intermediate · Advanced',
+                          style: AppText.mono(11, color: AppColors.accentInk),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
-          Container(
-            width: 40,
-            height: 40,
-            decoration: const BoxDecoration(
-                shape: BoxShape.circle, color: Colors.white24),
-            child: const Icon(Icons.arrow_forward, color: Colors.white),
-          ),
-        ],
+            const SizedBox(width: 12),
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppColors.accentSoft,
+                border: Border.all(color: AppColors.accentDeep),
+              ),
+              child: const Icon(Icons.arrow_forward, color: AppColors.accentInk, size: 18),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -913,56 +963,34 @@ class _WatchlistUnavailableCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
         children: [
           Container(
             width: 36,
             height: 36,
             decoration: BoxDecoration(
-              color: const Color(0xFFFFB020).withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: const Color(0xFFFFB020).withValues(alpha: 0.28),
-              ),
+              color: AppColors.warn.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppRadius.r1),
+              border: Border.all(color: AppColors.warn.withValues(alpha: 0.28)),
             ),
-            child: const Icon(
-              Icons.error_outline_rounded,
-              color: Color(0xFFFFB020),
-              size: 18,
-            ),
+            child: const Icon(Icons.error_outline_rounded,
+                color: AppColors.warn, size: 18),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  symbol,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                Text(symbol, style: AppText.label(14)),
                 const SizedBox(height: 2),
-                Text(
-                  message,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.white70,
-                  ),
-                ),
+                Text(message, style: AppText.body.copyWith(fontSize: 12)),
               ],
             ),
           ),
-          Text(
-            'Unavailable',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: const Color(0xFFFFB020),
-              fontWeight: FontWeight.w600,
-            ),
-          ),
+          Text('Unavailable',
+              style: AppText.mono(11, color: AppColors.warn, weight: FontWeight.w600)),
         ],
       ),
     );
@@ -1009,8 +1037,8 @@ class _WatchlistSkeletonCardState extends State<_WatchlistSkeletonCard>
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: Colors.white.withValues(alpha: _opacity.value * 0.05),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+          borderRadius: BorderRadius.circular(AppRadius.card),
+          border: Border.all(color: AppColors.line),
         ),
         child: Row(
           children: [
