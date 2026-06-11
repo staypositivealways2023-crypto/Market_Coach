@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../models/fundamentals.dart';
-import 'glass_card.dart';
+import '../theme/app_tokens.dart';
+import 'ui/app_card.dart';
+import 'ui/section_header.dart';
 
-/// Displays key financial ratios in a clean grid layout.
 class FundamentalsCard extends StatelessWidget {
   final FundamentalData data;
 
@@ -11,107 +12,166 @@ class FundamentalsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    // Crypto assets use a different set of fields — equity ratios (P/E, EPS)
-    // are meaningless for them.  Show market-cap only when available.
-    if (data.isCrypto) return _buildCryptoCard(context, theme);
+    if (data.isCrypto) return _buildCryptoCard(context);
     if (!data.hasRatios) return const SizedBox.shrink();
 
-    final metrics = _buildMetrics();
-    if (metrics.isEmpty) return const SizedBox.shrink();
+    final valuation = _valuationMetrics();
+    final profitability = _profitabilityMetrics();
+    final balanceSheet = _balanceSheetMetrics();
 
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      borderColor: AppColors.line2,
+      // Flat, uniform dark card — no layered three-colour gradient.
+      gradient: const LinearGradient(
+        colors: [AppColors.surface, AppColors.surface],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.analytics_outlined,
-                  color: Theme.of(context).colorScheme.primary, size: 18),
-              const SizedBox(width: 8),
-              Text('Fundamentals',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700)),
-              const Spacer(),
-              if (_hasMetadata)
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: AppColors.accentSoft,
+                  borderRadius: BorderRadius.circular(AppRadius.r1),
+                  border: Border.all(color: AppColors.accentDeep),
+                ),
+                child: const Icon(
+                  Icons.analytics_outlined,
+                  color: AppColors.accentInk,
+                  size: 16,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('FUNDAMENTALS', style: AppText.caps()),
+                    const SizedBox(height: 3),
+                    Text(data.symbol, style: AppText.h4),
+                  ],
+                ),
+              ),
+              if (data.latestQuarterDate != null)
+                _Tag(label: _quarterLabel(data.latestQuarterDate!)),
+              if (_hasMetadata) ...[
+                const SizedBox(width: 6),
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-                  icon: const Icon(Icons.info_outline, size: 16, color: Colors.white38),
+                  icon: const Icon(
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: AppColors.text3,
+                  ),
                   onPressed: () => _showDataSource(context),
                 ),
-              if (data.latestQuarterDate != null)
-                Text(_quarterLabel(data.latestQuarterDate!),
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: Colors.white38, fontSize: 10)),
+              ],
             ],
           ),
-          const SizedBox(height: 16),
-
-          // Ratios grid — 2 columns
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            childAspectRatio: 2.6,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            children: metrics
-                .map((m) => _MetricTile(label: m.label, value: m.value,
-                    color: m.color))
-                .toList(),
-          ),
-
-          if (data.ttmRevenue != null || data.marketCap != null) ...[
-            const SizedBox(height: 16),
-            const Divider(color: Colors.white12),
-            const SizedBox(height: 12),
-            _TTMRow(data: data, theme: theme),
+          if (data.ttmRevenue != null ||
+              data.ttmNetIncome != null ||
+              data.ttmEps != null ||
+              data.marketCap != null) ...[
+            const SizedBox(height: 8),
+            _FinancialStrip(data: data),
+          ],
+          if (valuation.isNotEmpty) ...[
+            const SectionLabel(title: 'Valuation'),
+            const SizedBox(height: 8),
+            _MetricGrid(metrics: valuation),
+          ],
+          if (profitability.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            const SectionLabel(title: 'Profitability'),
+            const SizedBox(height: 8),
+            _MetricGrid(metrics: profitability),
+          ],
+          if (balanceSheet.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            const SectionLabel(title: 'Balance Sheet'),
+            const SizedBox(height: 8),
+            _MetricGrid(metrics: balanceSheet),
           ],
         ],
       ),
     );
   }
 
-  List<_Metric> _buildMetrics() {
-    final list = <_Metric>[];
+  List<_Metric> _valuationMetrics() {
+    return [
+      _Metric(
+        'P/E',
+        data.pe != null && data.pe! > 0 ? '${data.pe!.toStringAsFixed(1)}x' : '--',
+        data.pe != null && data.pe! > 0 ? _peColor(data.pe!) : AppColors.text3,
+        definition:
+            'Price-to-earnings ratio compares the stock price with earnings per share. Lower can mean cheaper, but only if earnings quality is strong.',
+      ),
+      _Metric(
+        'P/S',
+        data.ps != null && data.ps! > 0 ? '${data.ps!.toStringAsFixed(1)}x' : '--',
+        AppColors.text2,
+        definition:
+            'Price-to-sales ratio compares market value with revenue. It is useful when earnings are weak, negative, or cyclical.',
+      ),
+    ];
+  }
 
-    if (data.pe != null && data.pe! > 0) {
-      list.add(_Metric('P/E Ratio', '${data.pe!.toStringAsFixed(1)}x',
-          _peColor(data.pe!)));
-    }
-    if (data.ps != null && data.ps! > 0) {
-      list.add(_Metric('P/S Ratio', '${data.ps!.toStringAsFixed(1)}x', null));
-    }
-    if (data.grossMargin != null) {
-      list.add(_Metric('Gross Margin',
-          '${data.grossMargin!.toStringAsFixed(1)}%', _marginColor(data.grossMargin!)));
-    }
-    if (data.netMargin != null) {
-      list.add(_Metric('Net Margin',
-          '${data.netMargin!.toStringAsFixed(1)}%', _marginColor(data.netMargin!)));
-    }
-    if (data.operatingMargin != null) {
-      list.add(_Metric('Op. Margin',
-          '${data.operatingMargin!.toStringAsFixed(1)}%',
-          _marginColor(data.operatingMargin!)));
-    }
-    if (data.roe != null) {
-      list.add(_Metric(
-          'ROE', '${data.roe!.toStringAsFixed(1)}%', _marginColor(data.roe!)));
-    }
-    if (data.debtEquity != null) {
-      list.add(_Metric('Debt/Equity',
-          data.debtEquity!.toStringAsFixed(2), _deColor(data.debtEquity!)));
-    }
-    if (data.currentRatio != null) {
-      list.add(_Metric('Current Ratio',
-          data.currentRatio!.toStringAsFixed(2), _crColor(data.currentRatio!)));
-    }
-    return list;
+  List<_Metric> _profitabilityMetrics() {
+    return [
+      _Metric(
+        'Gross Margin',
+        data.grossMargin != null ? '${data.grossMargin!.toStringAsFixed(1)}%' : '--',
+        data.grossMargin != null ? _marginColor(data.grossMargin!) : AppColors.text3,
+        definition:
+            'Gross margin is revenue left after direct production costs. Higher margins usually mean stronger pricing power.',
+      ),
+      _Metric(
+        'Op. Margin',
+        data.operatingMargin != null ? '${data.operatingMargin!.toStringAsFixed(1)}%' : '--',
+        data.operatingMargin != null ? _marginColor(data.operatingMargin!) : AppColors.text3,
+        definition:
+            'Operating margin is profit after operating costs but before interest and taxes. It shows core business efficiency.',
+      ),
+      _Metric(
+        'Net Margin',
+        data.netMargin != null ? '${data.netMargin!.toStringAsFixed(1)}%' : '--',
+        data.netMargin != null ? _marginColor(data.netMargin!) : AppColors.text3,
+        definition:
+            'Net margin is final profit as a percentage of revenue after all costs. Higher is usually better.',
+      ),
+      _Metric(
+        'ROE',
+        data.roe != null ? '${data.roe!.toStringAsFixed(1)}%' : '--',
+        data.roe != null ? _marginColor(data.roe!) : AppColors.text3,
+        definition:
+            'Return on equity measures profit generated from shareholder equity. Very high or negative values need context.',
+      ),
+    ];
+  }
+
+  List<_Metric> _balanceSheetMetrics() {
+    return [
+      _Metric(
+        'Debt/Equity',
+        data.debtEquity != null ? data.debtEquity!.toStringAsFixed(2) : '--',
+        data.debtEquity != null ? _deColor(data.debtEquity!) : AppColors.text3,
+        definition:
+            'Debt-to-equity compares company debt with shareholder equity. Higher values can mean more financial risk.',
+      ),
+      _Metric(
+        'Current Ratio',
+        data.currentRatio != null ? data.currentRatio!.toStringAsFixed(2) : '--',
+        data.currentRatio != null ? _crColor(data.currentRatio!) : AppColors.text3,
+        definition:
+            'Current ratio compares short-term assets with short-term liabilities. Around or above 1 means better liquidity.',
+      ),
+    ];
   }
 
   bool get _hasMetadata =>
@@ -121,27 +181,34 @@ class FundamentalsCard extends StatelessWidget {
       data.formulaNote != null;
 
   void _showDataSource(BuildContext context) {
-    final theme = Theme.of(context);
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF111925),
+      backgroundColor: AppColors.surface2,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.r3)),
       ),
       builder: (_) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Data source',
-                style: theme.textTheme.titleSmall
-                    ?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 12),
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.line2,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text('Data source', style: AppText.h3),
+            const SizedBox(height: 14),
             if (data.source != null) _MetaLine('Source', data.source!),
             if (data.period != null) _MetaLine('Period', data.period!),
-            if (data.fetchedAt != null)
-              _MetaLine('Last updated', _dateLabel(data.fetchedAt!)),
+            if (data.fetchedAt != null) _MetaLine('Last updated', _dateLabel(data.fetchedAt!)),
             if (data.formulaNote != null) _MetaLine('Formula', data.formulaNote!),
           ],
         ),
@@ -168,62 +235,180 @@ class FundamentalsCard extends StatelessWidget {
     }
   }
 
-  Color? _peColor(double pe) {
-    if (pe <= 0) return Colors.white54;
-    if (pe < 15) return const Color(0xFF00C896);
-    if (pe < 30) return Colors.white70;
-    return const Color(0xFFFF4D6A);
+  Color _peColor(double pe) {
+    if (pe < 15) return AppColors.upInk;
+    if (pe < 30) return AppColors.text2;
+    return AppColors.downInk;
   }
 
-  Color? _marginColor(double m) {
-    if (m >= 20) return const Color(0xFF00C896);
-    if (m >= 5)  return Colors.white70;
-    return const Color(0xFFFF4D6A);
+  Color _marginColor(double value) {
+    if (value >= 20) return AppColors.upInk;
+    if (value >= 5) return AppColors.text2;
+    return AppColors.downInk;
   }
 
-  Color? _deColor(double de) {
-    if (de < 1)  return const Color(0xFF00C896);
-    if (de < 2)  return Colors.white70;
-    return const Color(0xFFFF4D6A);
+  Color _deColor(double value) {
+    if (value < 1) return AppColors.upInk;
+    if (value < 2) return AppColors.text2;
+    return AppColors.downInk;
   }
 
-  Color? _crColor(double cr) {
-    if (cr >= 2) return const Color(0xFF00C896);
-    if (cr >= 1) return Colors.white70;
-    return const Color(0xFFFF4D6A);
+  Color _crColor(double value) {
+    if (value >= 2) return AppColors.upInk;
+    if (value >= 1) return AppColors.text2;
+    return AppColors.downInk;
   }
 
-  /// Crypto-specific card — shows market cap only (no equity ratios).
-  /// Always renders so the section is visible; shows '—' when data is loading.
-  Widget _buildCryptoCard(BuildContext context, ThemeData theme) {
+  Widget _buildCryptoCard(BuildContext context) {
     final cap = data.marketCap;
-
-    String _fmtCap(double v) {
-      if (v >= 1e12) return '\$${(v / 1e12).toStringAsFixed(2)}T';
-      if (v >= 1e9)  return '\$${(v / 1e9).toStringAsFixed(2)}B';
-      if (v >= 1e6)  return '\$${(v / 1e6).toStringAsFixed(2)}M';
-      return '\$${v.toStringAsFixed(0)}';
-    }
-
-    final capLabel = (cap != null && cap > 0) ? _fmtCap(cap) : '—';
-
-    return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+    return AppCard(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      borderColor: AppColors.line2,
+      // Flat, uniform dark card — no layered three-colour gradient.
+      gradient: const LinearGradient(
+        colors: [AppColors.surface, AppColors.surface],
+      ),
       child: Row(
         children: [
-          Icon(Icons.currency_bitcoin,
-              color: theme.colorScheme.primary, size: 18),
-          const SizedBox(width: 8),
-          Text('Market Cap',
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: Colors.white54, fontSize: 12)),
+          const Icon(Icons.currency_bitcoin, color: AppColors.accentInk, size: 18),
+          const SizedBox(width: 10),
+          Text('Market Cap', style: AppText.body),
           const Spacer(),
           Text(
-            capLabel,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-              fontSize: 13,
+            cap != null && cap > 0 ? _formatMoney(cap) : '--',
+            style: AppText.price(14),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FinancialStrip extends StatelessWidget {
+  final FundamentalData data;
+
+  const _FinancialStrip({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final stats = <_StripStat>[
+      if (data.marketCap != null) _StripStat('Market Cap', _formatMoney(data.marketCap!)),
+      if (data.ttmRevenue != null) _StripStat('TTM Revenue', _formatMoney(data.ttmRevenue!)),
+      if (data.ttmNetIncome != null) _StripStat('TTM Net Income', _formatMoney(data.ttmNetIncome!)),
+      if (data.ttmEps != null) _StripStat('TTM EPS', '\$${data.ttmEps!.toStringAsFixed(2)}'),
+      if (data.volume != null) _StripStat('Volume', _formatNumber(data.volume!)),
+      if (data.turnover != null) _StripStat('Turnover', _formatMoney(data.turnover!)),
+    ];
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const BouncingScrollPhysics(),
+      child: Row(
+        children: [
+          for (final stat in stats)
+            Container(
+              width: 124,
+              margin: const EdgeInsets.only(right: 10),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.bg2,
+                borderRadius: BorderRadius.circular(AppRadius.r1),
+                border: Border.all(color: AppColors.line2),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(stat.label, style: AppText.caps(color: AppColors.text4)),
+                  const SizedBox(height: 7),
+                  Text(
+                    stat.value,
+                    style: AppText.mono(14, color: AppColors.text, weight: FontWeight.w700),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricGrid extends StatelessWidget {
+  final List<_Metric> metrics;
+
+  const _MetricGrid({required this.metrics});
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.count(
+      crossAxisCount: 2,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      childAspectRatio: 2.75,
+      mainAxisSpacing: 8,
+      crossAxisSpacing: 8,
+      children: metrics.map((metric) => _MetricTile(metric: metric)).toList(),
+    );
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  final _Metric metric;
+
+  const _MetricTile({required this.metric});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: AppColors.bg2,
+        borderRadius: BorderRadius.circular(AppRadius.r1),
+        border: Border.all(color: AppColors.line2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  metric.label,
+                  style: AppText.caps(color: AppColors.text4),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (metric.definition != null) ...[
+                const SizedBox(width: 4),
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => _showMetricDefinition(
+                    context,
+                    metric.label,
+                    metric.definition!,
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 14,
+                      color: AppColors.text3,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            metric.value,
+            style: AppText.mono(15, color: metric.color, weight: FontWeight.w700),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
         ],
       ),
@@ -234,8 +419,81 @@ class FundamentalsCard extends StatelessWidget {
 class _Metric {
   final String label;
   final String value;
-  final Color? color;
-  const _Metric(this.label, this.value, this.color);
+  final Color color;
+  final String? definition;
+
+  const _Metric(
+    this.label,
+    this.value,
+    this.color, {
+    this.definition,
+  });
+}
+
+void _showMetricDefinition(
+  BuildContext context,
+  String title,
+  String definition,
+) {
+  showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: AppColors.surface2,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.r3)),
+    ),
+    builder: (_) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.line2,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(title, style: AppText.h3),
+          const SizedBox(height: 10),
+          Text(definition, style: AppText.body),
+        ],
+      ),
+    ),
+  );
+}
+
+class _StripStat {
+  final String label;
+  final String value;
+
+  const _StripStat(this.label, this.value);
+}
+
+class _Tag extends StatelessWidget {
+  final String label;
+
+  const _Tag({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppColors.accentSoft,
+        borderRadius: BorderRadius.circular(AppRadius.r1),
+        border: Border.all(color: AppColors.accentDeep),
+      ),
+      child: Text(
+        label,
+        style: AppText.mono(10, color: AppColors.accentInk, weight: FontWeight.w700),
+      ),
+    );
+  }
 }
 
 class _MetaLine extends StatelessWidget {
@@ -246,119 +504,30 @@ class _MetaLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: Colors.white38, fontSize: 11)),
-          const SizedBox(height: 2),
-          Text(value,
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: Colors.white70, fontSize: 13)),
+          Text(label, style: AppText.caps(color: AppColors.text4)),
+          const SizedBox(height: 4),
+          Text(value, style: AppText.body),
         ],
       ),
     );
   }
 }
 
-class _MetricTile extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color? color;
-
-  const _MetricTile({required this.label, required this.value, this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(label,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: Colors.white38, fontSize: 10)),
-          const SizedBox(height: 2),
-          Text(value,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: color ?? Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-              )),
-        ],
-      ),
-    );
-  }
+String _formatMoney(double value) {
+  if (value.abs() >= 1e12) return '\$${(value / 1e12).toStringAsFixed(2)}T';
+  if (value.abs() >= 1e9) return '\$${(value / 1e9).toStringAsFixed(1)}B';
+  if (value.abs() >= 1e6) return '\$${(value / 1e6).toStringAsFixed(1)}M';
+  return '\$${value.toStringAsFixed(0)}';
 }
 
-class _TTMRow extends StatelessWidget {
-  final FundamentalData data;
-  final ThemeData theme;
-
-  const _TTMRow({required this.data, required this.theme});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        if (data.ttmRevenue != null)
-          Expanded(child: _TTMStat('TTM Revenue', _fmt(data.ttmRevenue!), theme)),
-        if (data.ttmNetIncome != null)
-          Expanded(child: _TTMStat('TTM Net Income', _fmt(data.ttmNetIncome!), theme)),
-        if (data.marketCap != null)
-          Expanded(child: _TTMStat('Market Cap', _fmt(data.marketCap!), theme)),
-        if (data.volume != null)
-          Expanded(child: _TTMStat('Volume', _fmtNumber(data.volume!), theme)),
-        if (data.turnover != null)
-          Expanded(child: _TTMStat('Turnover', _fmt(data.turnover!), theme)),
-      ],
-    );
-  }
-  String _fmt(double v) {
-    if (v.abs() >= 1e12) return '\$${(v / 1e12).toStringAsFixed(2)}T';
-    if (v.abs() >= 1e9)  return '\$${(v / 1e9).toStringAsFixed(1)}B';
-    if (v.abs() >= 1e6)  return '\$${(v / 1e6).toStringAsFixed(1)}M';
-    return '\$${v.toStringAsFixed(0)}';
-  }
-
-  String _fmtNumber(double v) {
-    if (v.abs() >= 1e9) return '${(v / 1e9).toStringAsFixed(1)}B';
-    if (v.abs() >= 1e6) return '${(v / 1e6).toStringAsFixed(1)}M';
-    if (v.abs() >= 1e3) return '${(v / 1e3).toStringAsFixed(1)}K';
-    return v.toStringAsFixed(0);
-  }
-}
-
-class _TTMStat extends StatelessWidget {
-  final String label;
-  final String value;
-  final ThemeData theme;
-
-  const _TTMStat(this.label, this.value, this.theme);
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label,
-            style: theme.textTheme.bodySmall
-                ?.copyWith(color: Colors.white38, fontSize: 10)),
-        const SizedBox(height: 2),
-        Text(value,
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(fontWeight: FontWeight.w600, fontSize: 13)),
-      ],
-    );
-  }
+String _formatNumber(double value) {
+  if (value.abs() >= 1e9) return '${(value / 1e9).toStringAsFixed(1)}B';
+  if (value.abs() >= 1e6) return '${(value / 1e6).toStringAsFixed(1)}M';
+  if (value.abs() >= 1e3) return '${(value / 1e3).toStringAsFixed(1)}K';
+  return value.toStringAsFixed(0);
 }

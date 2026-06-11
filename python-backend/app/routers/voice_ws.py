@@ -163,12 +163,18 @@ async def realtime_proxy_ws(
     websocket: WebSocket,
     token: str = Query(default=""),
     model: str = Query(default=_DEFAULT_MODEL),
+    ephemeral_token: str = Query(default=""),
 ):
     """Proxy WebSocket traffic between the Flutter client and OpenAI Realtime API.
 
     Query params:
-        token  — Firebase ID token (required)
-        model  — OpenAI model string (optional, defaults to gpt-4o-realtime-preview)
+        token           — Firebase ID token (required)
+        model           — OpenAI model string (optional)
+        ephemeral_token — OpenAI ephemeral client_secret from session bootstrap.
+                          When present the proxy connects to OpenAI using this
+                          token so the pre-configured session (with instructions
+                          and tools) is used.  Falls back to the permanent
+                          OPENAI_API_KEY if omitted.
     """
     # 1. Authenticate
     uid = await _verify_ws_token(token)
@@ -177,17 +183,24 @@ async def realtime_proxy_ws(
         await websocket.close(code=4001, reason="Unauthorized")
         return
 
-    # 2. Validate server config
-    openai_key = getattr(settings, "OPENAI_API_KEY", "")
-    if not openai_key:
-        logger.error("[voice_ws] OPENAI_API_KEY is not configured")
-        await websocket.close(code=4002, reason="Server misconfiguration: missing OpenAI key")
-        return
+    # 2. Resolve which key to use for the OpenAI connection.
+    #    Prefer the ephemeral token (it carries the pre-configured session with
+    #    instructions + tools).  Fall back to the permanent key when omitted.
+    if ephemeral_token:
+        openai_bearer = ephemeral_token
+        logger.info(f"[voice_ws] uid={uid} using ephemeral token for OpenAI connection")
+    else:
+        openai_bearer = getattr(settings, "OPENAI_API_KEY", "")
+        if not openai_bearer:
+            logger.error("[voice_ws] OPENAI_API_KEY is not configured")
+            await websocket.close(code=4002, reason="Server misconfiguration: missing OpenAI key")
+            return
+        logger.info(f"[voice_ws] uid={uid} using permanent API key for OpenAI connection")
 
     logger.info(f"[voice_ws] uid={uid} connecting, model={model}")
     await websocket.accept()
 
-    # 3. Open privileged connection to OpenAI
+    # 3. Open connection to OpenAI
     openai_url = f"{_OPENAI_REALTIME_URL}?model={model}"
     try:
         connector = aiohttp.TCPConnector(ssl=True)
@@ -195,7 +208,7 @@ async def realtime_proxy_ws(
             async with http_session.ws_connect(
                 openai_url,
                 headers={
-                    "Authorization": f"Bearer {openai_key}",
+                    "Authorization": f"Bearer {openai_bearer}",
                     "OpenAI-Beta": "realtime=v1",
                 },
                 heartbeat=30,

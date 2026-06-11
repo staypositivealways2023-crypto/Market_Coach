@@ -9,6 +9,7 @@ import '../../models/market_index.dart';
 import '../../models/quote.dart';
 import '../../models/stock_summary.dart';
 import '../../providers/candle_provider.dart';
+import '../../providers/pulse_provider.dart';
 import '../../providers/watchlist_service_provider.dart';
 import '../../services/quote_service.dart';
 import '../../theme/app_tokens.dart';
@@ -806,17 +807,62 @@ class StockCard extends ConsumerWidget {
         .toList();
     final hasSpark = sparkValues != null && sparkValues.length >= 2;
 
+    final pulseAsync = ref.watch(symbolPulseProvider(stock.ticker));
+    final unseenCount = pulseAsync.valueOrNull?.unseenCount ?? 0;
+
     return GlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => AssetChartScreen(stock: stock),
-        ),
-      ),
+      onTap: () {
+        // Mark pulse events seen when user navigates to the detail screen.
+        if (unseenCount > 0) {
+          ref.read(watchlistServiceProvider).markAllSeen(stock.ticker);
+        }
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => AssetChartScreen(stock: stock),
+          ),
+        );
+      },
       child: Row(
         children: [
-          // Ticker avatar
-          TickerAvatar(ticker: stock.ticker, size: 40),
+          // Ticker avatar with pulse badge overlay
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              TickerAvatar(ticker: stock.ticker, size: 40),
+              if (unseenCount > 0)
+                Positioned(
+                  top: -3,
+                  right: -3,
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 16,
+                      minHeight: 16,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 4, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.accentBright,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF10141C),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Text(
+                      unseenCount > 9 ? '9+' : '$unseenCount',
+                      style: const TextStyle(
+                        color: Color(0xFF07090D),
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        height: 1,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+            ],
+          ),
           const SizedBox(width: 12),
           // Name + ticker
           Expanded(

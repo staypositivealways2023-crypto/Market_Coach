@@ -3,21 +3,16 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/market_detail.dart';
 import '../../providers/usage_analytics_provider.dart';
 import '../../services/backend_service.dart';
 import '../../services/usage_analytics_service.dart';
-import '../../widgets/glass_card.dart';
+import '../../theme/app_tokens.dart';
+import '../../widgets/macro_card.dart';
 import '../../widgets/subscription_gate.dart';
+import '../../widgets/ui/app_card.dart';
+import '../../widgets/ui/section_header.dart';
 
-// ── Theme ─────────────────────────────────────────────────────────────────────
-const _bg = Color(0xFF0D131A);
-const _accent = Color(0xFF12A28C);
-const _textDim = Color(0xFF8A9BB5);
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MACRO DASHBOARD SCREEN
-// Phase 7: Fear/Greed (7.3) + Macro Regime (7.6) + Yield Curve (7.4) + Fed Calendar (7.5)
-// ─────────────────────────────────────────────────────────────────────────────
 class MacroDashboardScreen extends ConsumerStatefulWidget {
   const MacroDashboardScreen({super.key});
 
@@ -26,16 +21,56 @@ class MacroDashboardScreen extends ConsumerStatefulWidget {
       _MacroDashboardScreenState();
 }
 
+class _MacroCache {
+  final Map<String, dynamic>? fearGreed;
+  final Map<String, dynamic>? macroRegime;
+  final List<Map<String, dynamic>> yieldHistory;
+  final List<Map<String, dynamic>> econCalendar;
+  final DateTime savedAt;
+
+  const _MacroCache({
+    required this.fearGreed,
+    required this.macroRegime,
+    required this.yieldHistory,
+    required this.econCalendar,
+    required this.savedAt,
+  });
+
+  bool get isFresh => DateTime.now().difference(savedAt) < const Duration(minutes: 10);
+
+  bool get hasData =>
+      fearGreed != null ||
+      macroRegime != null ||
+      yieldHistory.isNotEmpty ||
+      econCalendar.isNotEmpty;
+}
+
+class _MacroOverviewCache {
+  final MacroOverview overview;
+  final DateTime savedAt;
+
+  const _MacroOverviewCache({
+    required this.overview,
+    required this.savedAt,
+  });
+
+  bool get isFresh => DateTime.now().difference(savedAt) < const Duration(hours: 12);
+}
+
 class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
   final _backend = BackendService();
 
-  // Data state
+  static _MacroCache? _memoryCache;
+  static _MacroOverviewCache? _overviewMemoryCache;
+
   Map<String, dynamic>? _fearGreed;
   Map<String, dynamic>? _macroRegime;
   List<Map<String, dynamic>> _yieldHistory = [];
   List<Map<String, dynamic>> _econCalendar = [];
+  MacroOverview? _macroOverview;
 
   bool _loading = true;
+  bool _showingCache = false;
   String? _error;
 
   @override
@@ -45,13 +80,27 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
   }
 
   Future<void> _loadAll() async {
+    final cached = _memoryCache;
     setState(() {
-      _loading = true;
+      if (cached != null) {
+        _applyCache(cached);
+        _showingCache = true;
+        _loading = !cached.isFresh;
+      } else {
+        _loading = true;
+        _showingCache = false;
+      }
       _error = null;
     });
+
+    _loadMacroOverview();
+
+    if (cached?.isFresh == true) return;
+
     ref
         .read(usageAnalyticsProvider)
         ?.logFeatureUsed(UsageFeature.macroDashboard);
+
     try {
       final results = await Future.wait([
         _backend.getFearGreed(),
@@ -60,75 +109,73 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
         _backend.getEconomicCalendar(daysAhead: 21),
       ]);
       if (!mounted) return;
+
+      final cache = _MacroCache(
+        fearGreed: results[0] as Map<String, dynamic>?,
+        macroRegime: results[1] as Map<String, dynamic>?,
+        yieldHistory: (results[2] as List<Map<String, dynamic>>?) ?? [],
+        econCalendar: (results[3] as List<Map<String, dynamic>>?) ?? [],
+        savedAt: DateTime.now(),
+      );
+      if (cache.hasData) {
+        _memoryCache = cache;
+      }
+
       setState(() {
-        _fearGreed = results[0] as Map<String, dynamic>?;
-        _macroRegime = results[1] as Map<String, dynamic>?;
-        _yieldHistory = (results[2] as List<Map<String, dynamic>>?) ?? [];
-        _econCalendar = (results[3] as List<Map<String, dynamic>>?) ?? [];
+        _applyCache(cache);
         _loading = false;
+        _showingCache = false;
       });
-    } catch (e) {
-      if (mounted)
-        setState(() {
-          _loading = false;
-          _error = 'Failed to load macro data.';
-        });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = _memoryCache == null ? 'Failed to load macro data.' : null;
+      });
     }
   }
 
-  // ── Helpers ────────────────────────────────────────────────────────────────
+  void _applyCache(_MacroCache cache) {
+    _fearGreed = cache.fearGreed;
+    _macroRegime = cache.macroRegime;
+    _yieldHistory = cache.yieldHistory;
+    _econCalendar = cache.econCalendar;
+  }
+
+  Future<void> _loadMacroOverview({bool force = false}) async {
+    final cached = _overviewMemoryCache;
+    if (cached != null) {
+      if (mounted) {
+        setState(() => _macroOverview = cached.overview);
+      }
+      if (!force && cached.isFresh) return;
+    }
+
+    final overview = await _backend.getMacroOverview();
+    if (!mounted || overview == null) return;
+
+    _overviewMemoryCache = _MacroOverviewCache(
+      overview: overview,
+      savedAt: DateTime.now(),
+    );
+    setState(() => _macroOverview = overview);
+  }
 
   Color _fearGreedColor(double score) {
-    if (score < 20) return const Color(0xFFEF4444); // Extreme Fear
-    if (score < 40) return const Color(0xFFFF7043); // Fear
-    if (score < 60) return const Color(0xFFFFB547); // Neutral
-    if (score < 80) return const Color(0xFF66BB6A); // Greed
-    return const Color(0xFF26C96F); // Extreme Greed
-  }
-
-  String _componentMeaning(String key) {
-    switch (key) {
-      case 'vix':
-        return 'VIX tracks expected S&P 500 volatility. Higher VIX usually means more fear and wider daily moves.';
-      case 'momentum_rsi':
-        return 'Momentum RSI shows whether SPY is stretched up or down. Around 50 is balanced; high readings show stronger upside momentum.';
-      case 'market_position':
-        return 'Market Position compares SPY with its 52-week range. Near the highs often signals confidence; near the lows signals stress.';
-      default:
-        return 'This input contributes to the combined sentiment score.';
-    }
-  }
-
-  Widget _infoText(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(Icons.info_outline_rounded, color: _textDim, size: 14),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text,
-              style: const TextStyle(
-                color: _textDim,
-                fontSize: 12,
-                height: 1.4,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+    if (score < 20) return AppColors.downInk;
+    if (score < 40) return AppColors.down;
+    if (score < 60) return AppColors.warn;
+    if (score < 80) return AppColors.up;
+    return AppColors.upInk;
   }
 
   Color _regimeColor(String? regime) {
-    if (regime == null) return _textDim;
+    if (regime == null) return AppColors.text3;
     final r = regime.toUpperCase();
-    if (r.contains('RISK_ON')) return const Color(0xFF26C96F);
-    if (r.contains('RISK_OFF')) return const Color(0xFFEF4444);
-    if (r.contains('STAGFLATION')) return const Color(0xFFFF7043);
-    return const Color(0xFFFFB547);
+    if (r.contains('RISK_ON')) return AppColors.upInk;
+    if (r.contains('RISK_OFF')) return AppColors.downInk;
+    if (r.contains('STAGFLATION')) return AppColors.warn;
+    return AppColors.text2;
   }
 
   IconData _regimeIcon(String? regime) {
@@ -140,13 +187,60 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
     return Icons.trending_flat_rounded;
   }
 
-  // ── Fear & Greed Widget (7.3) ──────────────────────────────────────────────
+  Widget _header() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+      child: AppCard(
+        depth: 2,
+        gradient: AppGradients.accentHero,
+        borderColor: AppColors.accentDeep,
+        padding: const EdgeInsets.all(18),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppColors.accentSoft,
+                borderRadius: BorderRadius.circular(AppRadius.r1),
+                border: Border.all(color: AppColors.accentDeep),
+              ),
+              child: const Icon(
+                Icons.public_rounded,
+                color: AppColors.accentInk,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('MACRO DASHBOARD', style: AppText.caps()),
+                  const SizedBox(height: 5),
+                  Text('Market regime and event risk', style: AppText.h3),
+                ],
+              ),
+            ),
+            _StatusPill(
+              label: _loading
+                  ? (_showingCache ? 'Refreshing' : 'Loading')
+                  : (_showingCache ? 'Cached' : 'Live'),
+              active: _loading,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _fearGreedCard() {
     if (_fearGreed == null) {
-      return _loading
-          ? _loadingCard('Loading Fear & Greed...')
-          : _unavailableCard('Fear & Greed');
+      return _stateCard(
+        icon: Icons.psychology_rounded,
+        title: 'Fear & Greed Index',
+        message: _loading ? 'Loading sentiment score...' : 'Fear & Greed unavailable',
+      );
     }
 
     final score = (_fearGreed!['score'] as num?)?.toDouble() ?? 50.0;
@@ -154,50 +248,21 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
     final components = _fearGreed!['components'] as Map<String, dynamic>? ?? {};
     final color = _fearGreedColor(score);
 
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
+    return AppCard(
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.psychology_rounded, color: _accent, size: 18),
-              const SizedBox(width: 8),
-              const Text(
-                'Fear & Greed Index',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: color.withOpacity(0.5)),
-                ),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    color: color,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-            ],
+          _CardTitle(
+            icon: Icons.psychology_rounded,
+            title: 'Fear & Greed Index',
+            trailing: _Tag(label: label, color: color),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
           Center(
             child: SizedBox(
-              width: 260,
-              height: 156,
+              width: 250,
+              height: 150,
               child: CustomPaint(
                 painter: _ArcGaugePainter(score: score),
                 child: Align(
@@ -207,16 +272,9 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
                     children: [
                       Text(
                         score.toStringAsFixed(0),
-                        style: TextStyle(
-                          color: color,
-                          fontSize: 34,
-                          fontWeight: FontWeight.w800,
-                        ),
+                        style: AppText.price(34, color: color),
                       ),
-                      const Text(
-                        '/ 100',
-                        style: TextStyle(color: _textDim, fontSize: 12),
-                      ),
+                      Text('/ 100', style: AppText.caption),
                     ],
                   ),
                 ),
@@ -224,347 +282,176 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          const Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: 10,
-            runSpacing: 4,
-            children: [
-              Text(
-                'Extreme Fear',
-                style: TextStyle(color: Color(0xFFEF4444), fontSize: 10),
-              ),
-              Text(
-                'Fear',
-                style: TextStyle(color: Color(0xFFFF7043), fontSize: 10),
-              ),
-              Text(
-                'Neutral',
-                style: TextStyle(color: Color(0xFFFFB547), fontSize: 10),
-              ),
-              Text(
-                'Greed',
-                style: TextStyle(color: Color(0xFF66BB6A), fontSize: 10),
-              ),
-              Text(
-                'Extreme Greed',
-                style: TextStyle(color: Color(0xFF26C96F), fontSize: 10),
-              ),
-            ],
+          _InfoLine(
+            text:
+                'Combines volatility, market momentum, and SPY position into a 0-100 sentiment score.',
           ),
-          _infoText(
-            'Fear & Greed combines volatility, market momentum, and SPY position into a 0-100 sentiment score. Low scores mean defensive markets; high scores mean risk appetite.',
-          ),
-          const SizedBox(height: 16),
-          // Component breakdown
           if (components.isNotEmpty) ...[
-            const Divider(color: Colors.white12),
-            const SizedBox(height: 10),
-            ...components.entries.map((e) {
-              final comp = e.value as Map<String, dynamic>;
-              final compScore = (comp['score'] as num?)?.toDouble() ?? 50.0;
-              final compColor = _fearGreedColor(compScore);
-              final compLabel = e.key.replaceAll('_', ' ').toUpperCase();
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  children: [
-                    Tooltip(
-                      message: _componentMeaning(e.key),
-                      child: Text(
-                        compLabel,
-                        style: const TextStyle(color: _textDim, fontSize: 11),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: LinearProgressIndicator(
-                          value: compScore / 100,
-                          backgroundColor: Colors.white10,
-                          valueColor: AlwaysStoppedAnimation<Color>(compColor),
-                          minHeight: 4,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${compScore.toStringAsFixed(0)}',
-                      style: TextStyle(
-                        color: compColor,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-            _infoText(
-              'VIX, Momentum RSI, and Market Position are inputs, not trade signals by themselves. Use them to understand the market backdrop before reading individual charts.',
-            ),
+            const SizedBox(height: 14),
+            for (final entry in components.entries) _componentRow(entry),
           ],
         ],
       ),
     );
   }
 
-  // ── Macro Regime Widget (7.6) ──────────────────────────────────────────────
+  Widget _componentRow(MapEntry<String, dynamic> entry) {
+    final comp = entry.value as Map<String, dynamic>;
+    final score = (comp['score'] as num?)?.toDouble() ?? 50.0;
+    final color = _fearGreedColor(score);
+    final label = entry.key.replaceAll('_', ' ').toUpperCase();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 116,
+            child: Text(label, style: AppText.caps(color: AppColors.text4)),
+          ),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: score / 100,
+                minHeight: 5,
+                backgroundColor: AppColors.surface3,
+                valueColor: AlwaysStoppedAnimation<Color>(color),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(score.toStringAsFixed(0), style: AppText.mono(11, color: color)),
+        ],
+      ),
+    );
+  }
 
   Widget _macroRegimeCard() {
     if (_macroRegime == null) {
-      return _loading
-          ? _loadingCard('Classifying macro regime...')
-          : _unavailableCard('Macro Regime');
+      return _stateCard(
+        icon: Icons.language_rounded,
+        title: 'Macro Regime',
+        message: _loading ? 'Classifying macro regime...' : 'Macro regime unavailable',
+      );
     }
 
     final regime =
         _macroRegime!['regime'] as String? ??
         _macroRegime!['macro_regime'] as String? ??
         'UNKNOWN';
-    final regColor = _regimeColor(regime);
-    final regIcon = _regimeIcon(regime);
+    final color = _regimeColor(regime);
     final driftAdj = (_macroRegime!['drift_adj'] as num?)?.toDouble();
     final volAdj = (_macroRegime!['vol_adj'] as num?)?.toDouble();
     final rationale =
         _macroRegime!['rationale'] as String? ??
         _macroRegime!['summary'] as String?;
 
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
+    return AppCard(
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.language_rounded, color: _accent, size: 18),
-              const SizedBox(width: 8),
-              const Text(
-                'Macro Regime',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: regColor.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: regColor.withOpacity(0.5)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(regIcon, color: regColor, size: 14),
-                    const SizedBox(width: 5),
-                    Text(
-                      regime.replaceAll('_', ' '),
-                      style: TextStyle(
-                        color: regColor,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          _CardTitle(
+            icon: Icons.language_rounded,
+            title: 'Macro Regime',
+            trailing: _Tag(
+              label: regime.replaceAll('_', ' '),
+              color: color,
+              icon: _regimeIcon(regime),
+            ),
           ),
           if (driftAdj != null || volAdj != null) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Row(
               children: [
                 if (driftAdj != null)
-                  Expanded(
-                    child: _regimeStat(
-                      'Drift Adj.',
-                      '${driftAdj.toStringAsFixed(2)}×',
-                      tooltip:
-                          'Monte Carlo drift multiplier. 1.00× = neutral; >1.00 = regime boosts expected returns.',
-                    ),
-                  ),
-                if (volAdj != null)
-                  Expanded(
-                    child: _regimeStat(
-                      'Vol Adj.',
-                      '${volAdj.toStringAsFixed(2)}×',
-                      tooltip:
-                          'Volatility scaling factor applied to simulated price paths. >1.00 = higher modelled risk.',
-                    ),
-                  ),
+                  Expanded(child: _StatBox(label: 'Drift Adj.', value: '${driftAdj.toStringAsFixed(2)}x')),
+                if (volAdj != null) ...[
+                  const SizedBox(width: 10),
+                  Expanded(child: _StatBox(label: 'Vol Adj.', value: '${volAdj.toStringAsFixed(2)}x')),
+                ],
               ],
             ),
           ],
           if (rationale != null && rationale.isNotEmpty) ...[
             const SizedBox(height: 14),
-            const Divider(color: Colors.white12),
-            const SizedBox(height: 10),
-            Text(
-              rationale,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 13,
-                height: 1.5,
-              ),
-            ),
+            Text(rationale, style: AppText.body),
           ],
-          _infoText(
-            'Macro Regime summarizes whether the broad environment is risk-on, risk-off, neutral, or stressed. It matters because the same stock setup behaves differently when rates, inflation, and growth are supportive or hostile.',
+          const SizedBox(height: 10),
+          const _InfoLine(
+            text:
+                'Regime context helps explain whether broad markets support or fight individual trade setups.',
           ),
         ],
       ),
     );
   }
 
-  Widget _regimeStat(String label, String value, {String? tooltip}) {
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(label, style: const TextStyle(color: _textDim, fontSize: 11)),
-            if (tooltip != null) ...[
-              const SizedBox(width: 3),
-              const Icon(Icons.info_outline_rounded, color: _textDim, size: 11),
-            ],
-          ],
-        ),
-        const SizedBox(height: 3),
-        Text(
-          value,
-          style: const TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-      ],
-    );
-    if (tooltip != null) {
-      return Tooltip(
-        message: tooltip,
-        textStyle: const TextStyle(color: Colors.white, fontSize: 11),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1C2940),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: content,
-      );
-    }
-    return content;
-  }
-
-  // ── Yield Curve Widget (7.4) ───────────────────────────────────────────────
-
   Widget _yieldCurveCard() {
     if (_yieldHistory.isEmpty) {
-      return _loading
-          ? _loadingCard('Loading yield curve...')
-          : _unavailableCard('Yield Curve');
+      return _stateCard(
+        icon: Icons.show_chart_rounded,
+        title: 'Yield Curve',
+        message: _loading ? 'Loading yield curve...' : 'Yield curve unavailable',
+      );
     }
 
-    // Most recent 12 points
     final recent = _yieldHistory.length > 12
         ? _yieldHistory.sublist(_yieldHistory.length - 12)
         : _yieldHistory;
-
     final values = recent
         .map((p) => (p['value'] as num?)?.toDouble())
         .whereType<double>()
         .toList();
-
     if (values.isEmpty) return const SizedBox.shrink();
 
     final latest = values.last;
     final isInverted = latest < 0;
-    final barColor = isInverted
-        ? const Color(0xFFEF4444)
-        : const Color(0xFF26C96F);
+    final color = isInverted ? AppColors.downInk : AppColors.upInk;
     final maxAbs = values.map((v) => v.abs()).reduce(math.max);
 
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
+    return AppCard(
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.show_chart_rounded, color: _accent, size: 18),
-              const SizedBox(width: 8),
-              const Text(
-                'Yield Curve (10Y–2Y)',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: barColor.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: barColor.withOpacity(0.5)),
-                ),
-                child: Text(
-                  isInverted ? 'INVERTED' : 'NORMAL',
-                  style: TextStyle(
-                    color: barColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
+          _CardTitle(
+            icon: Icons.show_chart_rounded,
+            title: 'Yield Curve (10Y-2Y)',
+            trailing: _Tag(label: isInverted ? 'INVERTED' : 'NORMAL', color: color),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           Text(
-            'Spread: ${latest >= 0 ? "+" : ""}${latest.toStringAsFixed(2)}%',
-            style: TextStyle(
-              color: barColor,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-            ),
+            '${latest >= 0 ? "+" : ""}${latest.toStringAsFixed(2)}%',
+            style: AppText.price(26, color: color),
           ),
-          const SizedBox(height: 4),
-          const Text(
-            '10-year minus 2-year Treasury yield',
-            style: TextStyle(color: _textDim, fontSize: 11),
-          ),
-          _infoText(
-            'The 10Y-2Y Spread is long-term Treasury yield minus short-term Treasury yield. A negative spread is an inverted yield curve, often read as a recession warning. A positive spread is usually healthier for growth expectations.',
-          ),
+          const SizedBox(height: 2),
+          Text('10-year minus 2-year Treasury yield', style: AppText.caption),
           const SizedBox(height: 16),
-          // Mini bar chart
           SizedBox(
-            height: 60,
+            height: 64,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
-              children: values.map((v) {
-                final norm = maxAbs > 0 ? v.abs() / maxAbs : 0.0;
-                final h = (norm * 50).clamp(3.0, 50.0);
-                final col = v < 0
-                    ? const Color(0xFFEF4444)
-                    : const Color(0xFF26C96F);
+              children: values.map((value) {
+                final norm = maxAbs > 0 ? value.abs() / maxAbs : 0.0;
+                final height = (norm * 52).clamp(4.0, 52.0);
+                final barColor = value < 0 ? AppColors.downInk : AppColors.upInk;
                 return Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1),
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        if (v >= 0) SizedBox(height: 50 - h),
-                        Container(height: h, color: col.withOpacity(0.8)),
-                        if (v < 0) SizedBox(height: 50 - h),
+                        if (value >= 0) SizedBox(height: 52 - height),
+                        Container(
+                          height: height,
+                          decoration: BoxDecoration(
+                            color: barColor.withValues(alpha: 0.82),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                        if (value < 0) SizedBox(height: 52 - height),
                       ],
                     ),
                   ),
@@ -572,85 +459,31 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
               }).toList(),
             ),
           ),
-          const SizedBox(height: 8),
-          const Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '12 months ago',
-                style: TextStyle(color: _textDim, fontSize: 10),
-              ),
-              Text('Today', style: TextStyle(color: _textDim, fontSize: 10)),
-            ],
+          const SizedBox(height: 10),
+          const _InfoLine(
+            text:
+                'A negative 10Y-2Y spread is an inverted curve and often signals tighter growth conditions.',
           ),
-          if (isInverted) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEF4444).withOpacity(0.08),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: const Color(0xFFEF4444).withOpacity(0.25),
-                ),
-              ),
-              child: const Row(
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    color: Color(0xFFEF4444),
-                    size: 14,
-                  ),
-                  SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'An inverted yield curve has historically preceded recessions.',
-                      style: TextStyle(
-                        color: Color(0xFFEF4444),
-                        fontSize: 11,
-                        height: 1.4,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 
-  // ── Economic / Fed Calendar Widget (7.5) ──────────────────────────────────
-
   Widget _econCalendarCard() {
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
+    return AppCard(
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
-            children: [
-              Icon(Icons.event_rounded, color: _accent, size: 18),
-              SizedBox(width: 8),
-              Text(
-                'Fed & Economic Calendar',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                ),
-              ),
-            ],
+          const _CardTitle(
+            icon: Icons.event_rounded,
+            title: 'Fed & Economic Calendar',
           ),
           const SizedBox(height: 14),
           if (_econCalendar.isEmpty)
-            const Text(
-              'No upcoming high-impact events.',
-              style: TextStyle(color: _textDim, fontSize: 13),
-            )
+            Text('No upcoming high-impact events.', style: AppText.body)
           else
-            ..._econCalendar.take(8).map(_econEventTile),
+            for (final event in _econCalendar.take(8)) _econEventTile(event),
         ],
       ),
     );
@@ -664,89 +497,41 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
     final previous = event['previous'] as String?;
     final actual = event['actual'] as String?;
 
-    Color impactColor;
-    switch (impact) {
-      case 'high':
-        impactColor = const Color(0xFFEF4444);
-        break;
-      case 'medium':
-        impactColor = const Color(0xFFFFB547);
-        break;
-      default:
-        impactColor = _textDim;
-    }
-
-    String _shortDate(String iso) {
-      try {
-        final d = DateTime.parse(iso);
-        const months = [
-          'Jan',
-          'Feb',
-          'Mar',
-          'Apr',
-          'May',
-          'Jun',
-          'Jul',
-          'Aug',
-          'Sep',
-          'Oct',
-          'Nov',
-          'Dec',
-        ];
-        return '${months[d.month - 1]} ${d.day}';
-      } catch (_) {
-        return iso;
-      }
-    }
+    final impactColor = switch (impact) {
+      'high' => AppColors.downInk,
+      'medium' => AppColors.warn,
+      _ => AppColors.text3,
+    };
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 11),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Date column
           SizedBox(
-            width: 40,
-            child: Text(
-              _shortDate(date),
-              style: const TextStyle(color: _textDim, fontSize: 11),
-            ),
+            width: 44,
+            child: Text(_shortDate(date), style: AppText.mono(10, color: AppColors.text3)),
           ),
-          // Impact dot
-          Padding(
-            padding: const EdgeInsets.only(top: 3, right: 8),
-            child: Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: impactColor,
-                shape: BoxShape.circle,
-              ),
-            ),
+          Container(
+            width: 7,
+            height: 7,
+            margin: const EdgeInsets.only(top: 5, right: 9),
+            decoration: BoxDecoration(color: impactColor, shape: BoxShape.circle),
           ),
-          // Event name + forecast/actual
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(name, style: AppText.label(12, color: AppColors.text, weight: FontWeight.w600)),
+                const SizedBox(height: 2),
                 Text(
-                  name,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
+                  actual != null
+                      ? 'Actual: $actual  Prev: ${previous ?? "--"}'
+                      : forecast != null
+                          ? 'Forecast: $forecast  Prev: ${previous ?? "--"}'
+                          : impact.toUpperCase(),
+                  style: AppText.micro,
                 ),
-                if (actual != null)
-                  Text(
-                    'Actual: $actual  Prev: ${previous ?? "-"}',
-                    style: const TextStyle(color: _textDim, fontSize: 10),
-                  )
-                else if (forecast != null)
-                  Text(
-                    'Forecast: $forecast  Prev: ${previous ?? "-"}',
-                    style: const TextStyle(color: _textDim, fontSize: 10),
-                  ),
               ],
             ),
           ),
@@ -755,56 +540,40 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
     );
   }
 
-  // ── Shared helpers ─────────────────────────────────────────────────────────
-
-  Widget _unavailableCard(String sectionName) {
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
+  Widget _stateCard({
+    required IconData icon,
+    required String title,
+    required String message,
+  }) {
+    return AppCard(
+      padding: const EdgeInsets.all(18),
       child: Row(
         children: [
-          const Icon(Icons.cloud_off_rounded, color: _textDim, size: 16),
+          Icon(icon, color: AppColors.accentInk, size: 18),
           const SizedBox(width: 10),
-          Text(
-            '$sectionName data temporarily unavailable',
-            style: const TextStyle(color: _textDim, fontSize: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: AppText.h4),
+                const SizedBox(height: 3),
+                Text(message, style: AppText.caption),
+              ],
+            ),
           ),
+          if (_loading)
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.accent,
+              ),
+            ),
         ],
       ),
     );
   }
-
-  Widget _loadingCard(String message) {
-    return GlassCard(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        children: [
-          const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(strokeWidth: 2, color: _accent),
-          ),
-          const SizedBox(width: 12),
-          Text(message, style: const TextStyle(color: _textDim, fontSize: 13)),
-        ],
-      ),
-    );
-  }
-
-  Widget _sectionLabel(String text) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 20, 0, 8),
-      child: Text(
-        text.toUpperCase(),
-        style: const TextStyle(
-          color: Colors.white38,
-          fontSize: 11,
-          letterSpacing: 1.2,
-        ),
-      ),
-    );
-  }
-
-  // ── Build ──────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -813,58 +582,200 @@ class _MacroDashboardScreenState extends ConsumerState<MacroDashboardScreen> {
       description:
           'Fear & Greed index, global macro regime, yield curve, and economic calendar.',
       child: Scaffold(
-        backgroundColor: _bg,
+        backgroundColor: AppColors.bg,
         appBar: AppBar(
-          backgroundColor: _bg,
+          backgroundColor: AppColors.bg,
+          surfaceTintColor: Colors.transparent,
           elevation: 0,
           leading: IconButton(
-            icon: const Icon(
-              Icons.arrow_back_ios_new_rounded,
-              color: Colors.white,
-              size: 18,
-            ),
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.text, size: 18),
             onPressed: () => Navigator.pop(context),
           ),
-          title: const Text(
-            'Macro Dashboard',
-            style: TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-              fontSize: 18,
+          titleSpacing: 0,
+          title: Text('Macro Dashboard', style: AppText.h4),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded, color: AppColors.text2),
+              onPressed: () {
+                _loadMacroOverview(force: true);
+                _loadAll();
+              },
             ),
-          ),
+          ],
         ),
-        body: _loading
-            ? const Center(child: CircularProgressIndicator(color: _accent))
-            : _error != null
-            ? Center(
-                child: Text(
-                  _error!,
-                  style: const TextStyle(color: Color(0xFFEF4444)),
-                ),
-              )
+        body: _error != null
+            ? Center(child: Text(_error!, style: AppText.body.copyWith(color: AppColors.downInk)))
             : ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 120),
                 children: [
-                  _sectionLabel('Market Sentiment'),
+                  _header(),
+                  // ── FRED Macro Indicators (moved from chart Macro tab) ──
+                  if (_macroOverview != null) ...[
+                    const SectionHeader(
+                      title: 'FRED Macro Indicators',
+                      padding: EdgeInsets.fromLTRB(0, 18, 0, 8),
+                    ),
+                    MacroCard(macro: _macroOverview),
+                  ],
+                  const SectionHeader(
+                    title: 'Market Sentiment',
+                    padding: EdgeInsets.fromLTRB(0, 18, 0, 8),
+                  ),
                   _fearGreedCard(),
-                  _sectionLabel('Global Macro Regime'),
+                  const SectionHeader(
+                    title: 'Global Macro Regime',
+                    padding: EdgeInsets.fromLTRB(0, 18, 0, 8),
+                  ),
                   _macroRegimeCard(),
-                  _sectionLabel('Yield Curve'),
+                  const SectionHeader(
+                    title: 'Yield Curve',
+                    padding: EdgeInsets.fromLTRB(0, 18, 0, 8),
+                  ),
                   _yieldCurveCard(),
-                  _sectionLabel('Upcoming Events'),
+                  const SectionHeader(
+                    title: 'Upcoming Events',
+                    padding: EdgeInsets.fromLTRB(0, 18, 0, 8),
+                  ),
                   _econCalendarCard(),
                 ],
               ),
-      ), // Scaffold
-    ); // SubscriptionGateScreen
+      ),
+    );
   }
 }
 
-// ── Arc Gauge CustomPainter ───────────────────────────────────────────────────
+class _CardTitle extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final Widget? trailing;
+
+  const _CardTitle({
+    required this.icon,
+    required this.title,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, color: AppColors.accentInk, size: 18),
+        const SizedBox(width: 8),
+        Expanded(child: Text(title, style: AppText.h4)),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+class _Tag extends StatelessWidget {
+  final String label;
+  final Color color;
+  final IconData? icon;
+
+  const _Tag({required this.label, required this.color, this.icon});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(AppRadius.r1),
+        border: Border.all(color: color.withValues(alpha: 0.32)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, color: color, size: 13),
+            const SizedBox(width: 5),
+          ],
+          Text(label, style: AppText.mono(10, color: color, weight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatBox extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _StatBox({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surface2,
+        borderRadius: BorderRadius.circular(AppRadius.r1),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: AppText.caps(color: AppColors.text4)),
+          const SizedBox(height: 6),
+          Text(value, style: AppText.mono(15, color: AppColors.text, weight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoLine extends StatelessWidget {
+  final String text;
+
+  const _InfoLine({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.info_outline_rounded, color: AppColors.text3, size: 14),
+        const SizedBox(width: 8),
+        Expanded(child: Text(text, style: AppText.caption)),
+      ],
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final String label;
+  final bool active;
+
+  const _StatusPill({required this.label, required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: active ? AppColors.warn.withValues(alpha: 0.14) : AppColors.upSoft,
+        borderRadius: BorderRadius.circular(AppRadius.r1),
+        border: Border.all(
+          color: active
+              ? AppColors.warn.withValues(alpha: 0.35)
+              : AppColors.up.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        label,
+        style: AppText.mono(
+          10,
+          color: active ? AppColors.warn : AppColors.upInk,
+          weight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
 
 class _ArcGaugePainter extends CustomPainter {
-  final double score; // 0-100
+  final double score;
 
   const _ArcGaugePainter({required this.score});
 
@@ -873,23 +784,21 @@ class _ArcGaugePainter extends CustomPainter {
     final cx = size.width / 2;
     final cy = size.height * 0.88;
     final r = size.width / 2 - 18;
-
     final rect = Rect.fromCircle(center: Offset(cx, cy), radius: r);
 
-    // Background arc (grey track)
     final trackPaint = Paint()
-      ..color = Colors.white12
+      ..color = AppColors.surface3
       ..strokeWidth = 14
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
     canvas.drawArc(rect, math.pi, math.pi, false, trackPaint);
 
     const segments = [
-      Color(0xFFEF4444),
-      Color(0xFFFF7043),
-      Color(0xFFFFB547),
-      Color(0xFF66BB6A),
-      Color(0xFF26C96F),
+      AppColors.downInk,
+      AppColors.down,
+      AppColors.warn,
+      AppColors.up,
+      AppColors.upInk,
     ];
     final segmentPaint = Paint()
       ..strokeWidth = 14
@@ -910,19 +819,41 @@ class _ArcGaugePainter extends CustomPainter {
 
     final pct = (score / 100).clamp(0.0, 1.0);
     final needleAngle = math.pi + (math.pi * pct);
-    final needleBase = Offset(cx, cy);
     final needleEnd = Offset(
       cx + (r - 2) * math.cos(needleAngle),
       cy + (r - 2) * math.sin(needleAngle),
     );
     final needlePaint = Paint()
-      ..color = Colors.white
+      ..color = AppColors.text
       ..strokeWidth = 3
       ..strokeCap = StrokeCap.round;
-    canvas.drawLine(needleBase, needleEnd, needlePaint);
-    canvas.drawCircle(needleBase, 5, Paint()..color = Colors.white);
+    canvas.drawLine(Offset(cx, cy), needleEnd, needlePaint);
+    canvas.drawCircle(Offset(cx, cy), 5, Paint()..color = AppColors.text);
   }
 
   @override
-  bool shouldRepaint(_ArcGaugePainter old) => old.score != score;
+  bool shouldRepaint(_ArcGaugePainter oldDelegate) => oldDelegate.score != score;
+}
+
+String _shortDate(String iso) {
+  try {
+    final d = DateTime.parse(iso);
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[d.month - 1]} ${d.day}';
+  } catch (_) {
+    return iso;
+  }
 }

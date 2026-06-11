@@ -17,7 +17,7 @@ _CRYPTO = {
     "AVAX", "MATIC", "LINK", "UNI", "LTC", "BCH", "XLM",
 }
 
-MODEL = "claude-sonnet-4-6"
+MODEL = "claude-haiku-4-5-20251001"
 
 
 class StructuredAnalysisService:

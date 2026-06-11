@@ -1,68 +1,37 @@
 """
-Phase 6 — Verification Agent node.
+Phase 6 — Deterministic Verification node (v2).
 
-Uses Claude Sonnet to fact-check the DeepSeek-R1 reasoning answer against
-the raw tool data before the response reaches the user.
+Claude Sonnet has been removed from this node. All checks are now pure Python.
 
-What is checked:
-  1. Numerical accuracy — cited RSI, MACD, price, etc. must match tool_results
-     within a 2% tolerance.
-  2. Directional accuracy — "bullish MACD" must match a positive histogram;
-     "oversold RSI" must match RSI < 35; etc.
-  3. Relative positioning rule — any price BELOW current must be called Support,
-     any price ABOVE must be called Resistance. Flipping this is an auto-fail.
-  4. Valuation claims — DCF fair value and margin of safety must match data.
+Checks performed:
+  1. Empty guard — reasoning_answer must be non-empty (unchanged from v1).
+  2. Price integrity hard gate — existing deterministic regex check (unchanged).
+  3. Bias alignment (new) — if composite_score is extreme (>70 or <30) and
+     final_bias directly contradicts it, reduce confidence by 15 (not hard fail).
+  4. Confidence bounds — clamp ReasoningOutput.confidence to 0–100.
+  5. General intent auto-pass — unchanged.
 
-What is NOT checked:
-  - Stylistic choices, hedged opinions, educational commentary.
-  - Sentiment node outputs (Phase 6 stub — no hard numbers to verify yet).
+Cost: $0. Runs in microseconds.
 
-Retry logic (already wired in graph.py):
-  - confidence >= ANALYST_VERIFICATION_THRESHOLD (0.75) → pass → synthesis
-  - confidence <  threshold AND retry_count < ANALYST_MAX_RETRIES → retry reasoning
-  - retry_count >= ANALYST_MAX_RETRIES → END with error state
+Legacy behaviour preserved:
+  - verification_passed / verification_score / flagged_claims fields still written.
+  - retry logic in graph.py is unchanged.
+  - When evidence pipeline is disabled (USE_EVIDENCE_PIPELINE=False), the old
+    price-integrity + auto-pass logic still runs correctly.
 """
 
-import json
 import logging
 import re
-from typing import Any
-
-import anthropic
+from typing import Optional
 
 from app.config import settings
 from app.graph.state import AnalystState
 
 logger = logging.getLogger(__name__)
 
-MODEL = "claude-sonnet-4-6"
 
-# Lazy-initialised async client (avoids import-time errors when key not set)
-_client: anthropic.AsyncAnthropic | None = None
+# ── Price Integrity Hard Gate (unchanged from v1) ────────────────────────────
 
-
-def _get_client() -> anthropic.AsyncAnthropic | None:
-    global _client
-    if _client is None and settings.ANTHROPIC_API_KEY:
-        _client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-    return _client
-
-
-# ── Payload trimmer ───────────────────────────────────────────────────────────
-
-def _trim_tool_results(tool_results: dict) -> dict:
-    """
-    Strip high-cardinality arrays (candles) from tool_results before sending
-    to Claude — they bloat the prompt without helping fact-checking.
-    Keep all scalar values and nested indicator dicts.
-    """
-    trimmed = {k: v for k, v in tool_results.items() if k != "candles_30d"}
-    return trimmed
-
-
-# ── Price Integrity Hard Gate ─────────────────────────────────────────────────
-
-# Patterns that match explicit "current price" language — NOT support/resistance levels
 _CURRENT_PRICE_RE = re.compile(
     r"""
     (?:
@@ -80,31 +49,21 @@ _CURRENT_PRICE_RE = re.compile(
 
 def _check_price_integrity(tool_results: dict, reasoning_answer: str) -> list[str]:
     """
-    Data Integrity Hard Gate.
-
-    Extracts the current price from tool_results["quote"]["price"] and scans the
-    reasoning_answer for explicit current-price mentions (e.g. "currently trading
-    at $189").  If any such mention deviates from the raw price by more than 1%,
-    a flag is returned and the verification node will hard-fail immediately.
-
-    Deliberately conservative: only matches clear "current price" context so that
-    valid support/resistance levels (which are legitimately different from the
-    current price) are never flagged.
-
-    Returns: list with one flag string on violation, empty list if clean.
+    Deterministic price integrity check (pure Python, no API).
+    Returns a list with one flag string on violation, empty list if clean.
     """
-    raw_price: float | None = None
+    raw_price: Optional[float] = None
     try:
         raw_price = float(tool_results.get("quote", {}).get("price", 0) or 0)
     except (TypeError, ValueError):
         pass
 
     if not raw_price or raw_price <= 0:
-        return []   # no reference price — nothing to check
+        return []
 
     match = _CURRENT_PRICE_RE.search(reasoning_answer)
     if match is None:
-        return []   # no explicit current-price language found — skip check
+        return []
 
     try:
         cited_price = float(match.group(1).replace(",", ""))
@@ -112,95 +71,75 @@ def _check_price_integrity(tool_results: dict, reasoning_answer: str) -> list[st
         return []
 
     if cited_price <= 1.0:
-        return []   # ignore fractions / non-price values
+        return []
 
     deviation = abs(cited_price - raw_price) / raw_price
     if deviation > 0.01:
         return [
-            f"DATA INTEGRITY FAIL: reasoning cites ${cited_price:.2f} as the current price "
+            f"DATA INTEGRITY FAIL: reasoning cites ${cited_price:.2f} as current price "
             f"but raw quote = ${raw_price:.2f} "
             f"(deviation {deviation * 100:.1f}% > 1.0% hard threshold). "
-            f"Retry required — do not use internal knowledge for prices."
+            "Retry required — do not use internal knowledge for prices."
         ]
     return []
 
 
-# ── Prompt ────────────────────────────────────────────────────────────────────
+# ── Bias alignment check (new, pure Python) ───────────────────────────────────
 
-VERIFY_PROMPT = """You are a senior financial fact-checker. Your only job is to verify
-that an analyst's written conclusion accurately reflects the raw data provided.
+def _check_bias_alignment(
+    factor_scores: Optional[dict],
+    reasoning_output: Optional[dict],
+) -> tuple[float, list[str]]:
+    """
+    Cross-check final_bias from ReasoningOutput against composite_score from FactorScores.
+    Only flags when composite_score is extreme AND bias is a direct contradiction.
 
-=== RAW DATA (source of truth) ===
-{tool_results}
+    Returns (confidence_penalty, flags).
+    penalty is 0 normally; –15 on contradiction (reduces confidence but not hard fail).
+    """
+    if not factor_scores or not reasoning_output:
+        return 0.0, []
 
-=== ANALYST CONCLUSION ===
-{reasoning_answer}
+    composite = factor_scores.get("composite_score", 50.0)
+    composite_bias = factor_scores.get("composite_bias", "neutral")
+    final_bias = reasoning_output.get("final_bias", "neutral")
 
-=== VERIFICATION RULES ===
-1. NUMERICAL ACCURACY: Flag any numerical claim that differs from the raw data by more
-   than 2%. E.g. if RSI data = 72.4 and analyst says "RSI at 65", that is wrong.
+    # Only flag extreme contradictions
+    if composite > 70 and final_bias == "bearish":
+        return -15.0, [
+            f"Bias contradiction: composite_score={composite:.0f} (bullish territory) "
+            f"but model concluded bearish — confidence reduced by 15."
+        ]
+    if composite < 30 and final_bias == "bullish":
+        return -15.0, [
+            f"Bias contradiction: composite_score={composite:.0f} (bearish territory) "
+            f"but model concluded bullish — confidence reduced by 15."
+        ]
 
-2. DIRECTIONAL ACCURACY: Flag directional mismatches:
-   - "bullish MACD" requires histogram > 0
-   - "bearish MACD" requires histogram < 0
-   - "overbought" requires RSI > 70
-   - "oversold" requires RSI < 30
-   - "above SMA X" requires price > that SMA value
-
-3. RELATIVE POSITIONING RULE (hard constraint):
-   - Any price level BELOW current market price must be labelled Support, never Resistance.
-   - Any price level ABOVE current market price must be labelled Resistance, never Support.
-   - If the analyst inverts this (e.g. calls a level above price "support"), flag it.
-
-4. SCOPE: Only flag factual numerical or directional errors.
-   Do NOT flag: hedged language, opinions, stylistic choices, educational commentary,
-   or probability estimates that cannot be verified from the data alone.
-
-5. LENIENCY FOR MISSING DATA: If tool data shows "N/A" for a field, do not penalise
-   the analyst for omitting or approximating that field.
-
-=== RESPONSE FORMAT ===
-Return ONLY valid JSON — no explanation outside the JSON block:
-{{
-  "confidence": <float 0.0-1.0>,
-  "verdict": "pass" | "fail",
-  "flagged_claims": ["<specific error>", ...]
-}}
-
-Scoring guide:
-  1.0  — no errors found
-  0.85 — 1 minor rounding difference (< 5%)
-  0.75 — 1 directional error or moderate numerical mismatch
-  0.50 — multiple errors or a Relative Positioning Rule violation
-  0.25 — reasoning contradicts data on core verdict
-  0.0  — analysis is entirely fabricated / bears no relation to data
-
-verdict = "pass" if confidence >= {threshold}, else "fail"."""
+    return 0.0, []
 
 
 # ── Main node ─────────────────────────────────────────────────────────────────
 
 async def run(state: AnalystState) -> dict:
     """
-    Claude Sonnet verification node.
+    Deterministic verification node (pure Python, no LLM).
 
-    If ANTHROPIC_API_KEY is not set, auto-passes with a warning so the graph
-    can still complete during local development without a key.
+    Evidence-pipeline path: runs bias-alignment check + price integrity.
+    Legacy path: runs price integrity only (same as v1 without Claude).
     """
-    retry_count = state.get("retry_count", 0)
+    retry_count     = state.get("retry_count", 0)
     reasoning_answer = state.get("reasoning_answer", "")
-    reasoning_error = state.get("error")
-    tool_results = state.get("tool_results") or {}
-    intent = state.get("intent", "general")
+    reasoning_error  = state.get("error")
+    tool_results     = state.get("tool_results") or {}
+    intent           = state.get("intent", "general")
+    factor_scores    = state.get("factor_scores")
+    reasoning_output = state.get("reasoning_output")
 
-    # ── Hard fail when reasoning answer is empty ─────────────────────────────
-    # This check MUST come before the general-intent bypass.  An empty answer
-    # means DeepSeek (or Ollama) returned nothing; auto-passing would let
-    # synthesis hallucinate from its training data.
-    # Fail with retry_count++ so the router's retry branch re-runs reasoning.
+    # ── Guard: empty reasoning answer ────────────────────────────────────────
     if not reasoning_answer or not reasoning_answer.strip():
-        if reasoning_error and "Ollama/model not reachable" in reasoning_error:
-            logger.warning("[verification] analyst setup error: %s", reasoning_error)
+        if reasoning_error and "Ollama/model not reachable" in str(reasoning_error):
+            logger.warning("[verification] model unreachable: %s", reasoning_error)
             return {
                 "verification_passed": False,
                 "verification_score": 0.0,
@@ -208,23 +147,19 @@ async def run(state: AnalystState) -> dict:
                 "retry_count": settings.ANALYST_MAX_RETRIES,
             }
         logger.warning(
-            "[verification] reasoning_answer is empty — hard-failing to trigger retry "
-            "(retry %d/%d)", retry_count, settings.ANALYST_MAX_RETRIES
+            "[verification] reasoning_answer empty — hard-failing (retry %d/%d)",
+            retry_count, settings.ANALYST_MAX_RETRIES,
         )
         return {
             "verification_passed": False,
             "verification_score": 0.0,
-            "flagged_claims": [
-                "Reasoning answer was empty — DeepSeek returned no output. "
-                "Retry required."
-            ],
+            "flagged_claims": ["Reasoning answer was empty — model returned no output. Retry required."],
             "retry_count": retry_count + 1,
         }
 
-    # ── Bypass for general intent (no numbers to verify) ─────────────────────
-    # Only reached when reasoning_answer is non-empty (guard above passed).
+    # ── General intent auto-pass ──────────────────────────────────────────────
     if intent == "general":
-        logger.info("[verification] general intent — auto-pass (no numerical claims)")
+        logger.info("[verification] general intent — auto-pass")
         return {
             "verification_passed": True,
             "verification_score": 1.0,
@@ -232,25 +167,10 @@ async def run(state: AnalystState) -> dict:
             "retry_count": retry_count,
         }
 
-    # ── Bypass when no API key ────────────────────────────────────────────────
-    client = _get_client()
-    if client is None:
-        logger.warning(
-            "[verification] ANTHROPIC_API_KEY not set — auto-passing (dev mode)"
-        )
-        return {
-            "verification_passed": True,
-            "verification_score": 0.7,
-            "flagged_claims": ["Verification skipped — ANTHROPIC_API_KEY not configured."],
-            "retry_count": retry_count,
-        }
-
-    # ── Deterministic price integrity pre-check (hard gate) ──────────────────
-    # Runs BEFORE Claude — if the reasoning answer cites a wildly wrong current
-    # price we reject immediately without spending an API token.
+    # ── Price integrity hard gate (deterministic) ────────────────────────────
     price_flags = _check_price_integrity(tool_results, reasoning_answer)
     if price_flags:
-        logger.warning("[verification] Price integrity hard gate TRIGGERED: %s", price_flags)
+        logger.warning("[verification] price integrity FAIL: %s", price_flags)
         return {
             "verification_passed": False,
             "verification_score": 0.0,
@@ -258,82 +178,36 @@ async def run(state: AnalystState) -> dict:
             "retry_count": retry_count + 1,
         }
 
-    # ── Build prompt ──────────────────────────────────────────────────────────
-    trimmed = _trim_tool_results(tool_results)
-    tool_json = json.dumps(trimmed, indent=2, default=str)
+    # ── Bias alignment (evidence pipeline only) ──────────────────────────────
+    all_flags: list[str] = []
+    confidence_penalty = 0.0
 
-    prompt = VERIFY_PROMPT.format(
-        tool_results=tool_json,
-        reasoning_answer=reasoning_answer,
-        threshold=settings.ANALYST_VERIFICATION_THRESHOLD,
-    )
+    if settings.USE_EVIDENCE_PIPELINE and factor_scores and reasoning_output:
+        penalty, bias_flags = _check_bias_alignment(factor_scores, reasoning_output)
+        confidence_penalty += penalty
+        all_flags.extend(bias_flags)
+        if bias_flags:
+            logger.info("[verification] bias alignment warning: %s", bias_flags)
 
-    # ── Call Claude Sonnet ────────────────────────────────────────────────────
-    try:
-        message = await client.messages.create(
-            model=MODEL,
-            max_tokens=512,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        raw = message.content[0].text.strip()
-        logger.debug("[verification] Claude raw response: %s", raw[:200])
+    # ── Derive verification_score ────────────────────────────────────────────
+    # Base confidence from reasoning_output (if available) or default
+    base_confidence = 1.0
+    if reasoning_output:
+        raw_conf = reasoning_output.get("confidence", 80)
+        base_confidence = min(float(raw_conf) / 100.0, 1.0)
 
-    except anthropic.APIConnectionError as exc:
-        logger.error("[verification] Claude connection error: %s", exc)
-        return _fallback_pass(retry_count, "Claude API connection error")
-    except anthropic.RateLimitError as exc:
-        logger.warning("[verification] Claude rate limit hit: %s", exc)
-        return _fallback_pass(retry_count, "Claude rate limit — verification skipped")
-    except anthropic.APIStatusError as exc:
-        logger.error("[verification] Claude API error %d: %s", exc.status_code, exc)
-        return _fallback_pass(retry_count, f"Claude API error {exc.status_code}")
-    except Exception as exc:
-        logger.exception("[verification] Unexpected error: %s", exc)
-        return _fallback_pass(retry_count, str(exc))
-
-    # ── Parse JSON response ───────────────────────────────────────────────────
-    try:
-        # Claude sometimes wraps JSON in a ```json fence — strip it
-        clean = raw
-        if "```" in clean:
-            clean = clean.split("```")[1]
-            if clean.startswith("json"):
-                clean = clean[4:]
-        result = json.loads(clean.strip())
-
-    except (json.JSONDecodeError, IndexError) as exc:
-        logger.error("[verification] JSON parse failed: %s | raw=%r", exc, raw[:300])
-        # Conservative pass — don't retry on a parse failure
-        return _fallback_pass(
-            retry_count,
-            "Verification response could not be parsed — manual review advised",
-        )
-
-    confidence: float = float(result.get("confidence", 0.0))
-    flagged: list = result.get("flagged_claims", [])
-    passed: bool = confidence >= settings.ANALYST_VERIFICATION_THRESHOLD
+    # Apply penalty (penalty is –15 → –0.15 on 0–1 scale)
+    score = max(0.0, base_confidence + confidence_penalty / 100.0)
+    passed = score >= settings.ANALYST_VERIFICATION_THRESHOLD
 
     logger.info(
-        "[verification] intent=%s confidence=%.2f passed=%s flags=%d retry=%d",
-        intent, confidence, passed, len(flagged), retry_count,
+        "[verification] intent=%s score=%.2f passed=%s flags=%d penalty=%.0f retry=%d",
+        intent, score, passed, len(all_flags), confidence_penalty, retry_count,
     )
 
     return {
         "verification_passed": passed,
-        "verification_score": confidence,
-        "flagged_claims": flagged,
-        # Increment retry_count only on failure so reasoning node knows
+        "verification_score": round(score, 3),
+        "flagged_claims": all_flags,
         "retry_count": retry_count + (0 if passed else 1),
-    }
-
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def _fallback_pass(retry_count: int, reason: str) -> dict:
-    """Conservative pass used when verification itself fails — don't block the user."""
-    return {
-        "verification_passed": True,
-        "verification_score": 0.6,
-        "flagged_claims": [reason],
-        "retry_count": retry_count,
     }

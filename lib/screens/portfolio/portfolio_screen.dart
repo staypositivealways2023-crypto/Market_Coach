@@ -5,12 +5,14 @@ import 'package:syncfusion_flutter_charts/charts.dart';
 
 import '../../models/holding.dart';
 import '../../models/paper_account.dart';
+import '../../models/paper_trade_order.dart';
 import '../../providers/paper_trading_provider.dart';
 import '../../providers/portfolio_provider.dart';
 import '../../providers/subscription_provider.dart';
 import '../../providers/usage_analytics_provider.dart';
 import '../../services/usage_analytics_service.dart';
 import '../../services/backend_service.dart';
+import '../../services/paper_trade_calculator.dart';
 import '../../services/paper_trading_service.dart';
 import '../../services/portfolio_service.dart';
 import '../../providers/auth_provider.dart';
@@ -57,6 +59,8 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen>
       if (holdings.isNotEmpty && _prices.isEmpty) _refreshPrices(holdings);
       final paper = ref.read(paperHoldingsProvider).valueOrNull ?? [];
       if (paper.isNotEmpty && _paperPrices.isEmpty) _refreshPaperPrices(paper);
+      final trades = ref.read(activeTradesProvider).valueOrNull ?? [];
+      if (trades.isNotEmpty) _refreshPaperTradePrices(trades);
     });
   }
 
@@ -89,17 +93,34 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen>
   // routes to the appropriate data source (Polygon / Binance / yfinance).
 
   Future<void> _refreshPaperPrices(List<PaperHolding> holdings) async {
-    if (holdings.isEmpty || _paperPricesLoading) return;
+    await _refreshPaperSymbols(holdings.map((h) => h.symbol).toList());
+  }
+
+  Future<void> _refreshPaperTradePrices(List<PaperTradeOrder> trades) async {
+    await _refreshPaperSymbols(trades.map((t) => t.symbol).toList());
+  }
+
+  Future<void> _refreshPaperSymbols(List<String> symbols) async {
+    final uniqueSymbols = symbols.map((s) => s.toUpperCase()).toSet().toList();
+    if (uniqueSymbols.isEmpty || _paperPricesLoading) return;
     setState(() => _paperPricesLoading = true);
-    final symbols = holdings.map((h) => h.symbol).toList();
-    final quotes = await _backend.getQuotes(symbols);
+    final quotes = await _backend.getQuotes(uniqueSymbols);
     final prices = <String, double>{};
     quotes.forEach((symbol, q) {
       final price = (q['price'] as num?)?.toDouble() ??
           (q['current_price'] as num?)?.toDouble();
       if (price != null) prices[symbol] = price;
     });
-    if (mounted) setState(() { _paperPrices = prices; _paperPricesLoading = false; });
+    final svc = ref.read(paperTradingServiceProvider);
+    for (final entry in prices.entries) {
+      await svc?.checkAndCloseTrades(entry.key, entry.value);
+    }
+    if (mounted) {
+      setState(() {
+        _paperPrices = {..._paperPrices, ...prices};
+        _paperPricesLoading = false;
+      });
+    }
   }
 
   Future<void> _fetchPortfolioAnalysis(List<Holding> holdings) async {
@@ -209,6 +230,9 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen>
     // as soon as Firestore emits the holdings snapshot.
     ref.listen<AsyncValue<List<PaperHolding>>>(paperHoldingsProvider, (_, next) {
       next.whenData(_refreshPaperPrices);
+    });
+    ref.listen<AsyncValue<List<PaperTradeOrder>>>(activeTradesProvider, (_, next) {
+      next.whenData(_refreshPaperTradePrices);
     });
 
     return holdingsAsync.when(
@@ -492,11 +516,14 @@ class _PaperTab extends ConsumerWidget {
     required this.onRefresh,
   });
 
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final accountAsync = ref.watch(paperAccountProvider);
     final holdingsAsync = ref.watch(paperHoldingsProvider);
     final txAsync = ref.watch(paperTransactionsProvider);
+    final activeTradesAsync = ref.watch(activeTradesProvider);
+    final closedTradesAsync = ref.watch(closedTradesProvider);
 
     return accountAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -536,8 +563,7 @@ class _PaperTab extends ConsumerWidget {
               return CustomScrollView(
                 physics: const BouncingScrollPhysics(),
                 slivers: [
-                  SliverFillRemaining(
-                    hasScrollBody: false,
+                  SliverToBoxAdapter(
                     child: _PaperEmptyView(
                       cashBalance: account.cashBalance,
                       onRefresh: onRefresh,
@@ -545,8 +571,18 @@ class _PaperTab extends ConsumerWidget {
                   ),
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                       child: _PaperTransactionsCard(txAsync: txAsync),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                      child: _PaperActiveTradesCard(
+                        activeTradesAsync: activeTradesAsync,
+                        closedTradesAsync: closedTradesAsync,
+                        paperPrices: paperPrices,
+                      ),
                     ),
                   ),
                 ],
@@ -642,6 +678,17 @@ class _PaperTab extends ConsumerWidget {
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                       child: _PaperTransactionsCard(txAsync: txAsync),
+                    ),
+                  ),
+
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: _PaperActiveTradesCard(
+                        activeTradesAsync: activeTradesAsync,
+                        closedTradesAsync: closedTradesAsync,
+                        paperPrices: paperPrices,
+                      ),
                     ),
                   ),
 
@@ -2783,4 +2830,247 @@ class _AddHoldingSheetState extends State<_AddHoldingSheet> {
       ),
     );
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PAPER ACTIVE TRADES CARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+class _PaperActiveTradesCard extends ConsumerWidget {
+  final AsyncValue<List<PaperTradeOrder>> activeTradesAsync;
+  final AsyncValue<List<PaperTradeOrder>> closedTradesAsync;
+  final Map<String, double> paperPrices;
+
+  const _PaperActiveTradesCard({
+    required this.activeTradesAsync,
+    required this.closedTradesAsync,
+    required this.paperPrices,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    const green = Color(0xFF12A28C);
+    final activeTrades = activeTradesAsync.valueOrNull ?? [];
+    final closedTrades = closedTradesAsync.valueOrNull ?? [];
+
+    if (activeTrades.isEmpty && closedTrades.isEmpty) return const SizedBox.shrink();
+
+    final fmt = NumberFormat('#,##0.00');
+    final dateFmt = DateFormat('MMM d, h:mm a');
+
+    return GlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header
+          const Row(children: [
+            Icon(Icons.swap_vert_circle_outlined, color: Color(0xFF12A28C), size: 18),
+            SizedBox(width: 8),
+            Text('Active Trades',
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700)),
+          ]),
+
+          if (activeTrades.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text('OPEN POSITIONS',
+                style: TextStyle(
+                    color: Colors.white30,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.2)),
+            const SizedBox(height: 8),
+            ...activeTrades.map((t) {
+              final isLong = t.isLong;
+              final dirColor = isLong ? green : Colors.redAccent;
+              final livePrice = paperPrices[t.symbol];
+              final estimate =
+                  livePrice != null ? PaperTradeCalculator.forTrade(t, livePrice) : null;
+              final unrealized = estimate?.grossPnl;
+              final unrealizedColor = (unrealized ?? 0) >= 0 ? green : Colors.redAccent;
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.04),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: dirColor.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(isLong ? 'LONG' : 'SHORT',
+                              style: TextStyle(
+                                  color: dirColor,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800)),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(t.symbol,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700)),
+                        const Spacer(),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Close paper trade',
+                          icon: const Icon(Icons.remove_circle_outline,
+                              size: 18, color: Colors.white54),
+                          onPressed: livePrice == null
+                              ? null
+                              : () async {
+                                  await ref
+                                      .read(paperTradingServiceProvider)
+                                      ?.closeDirectionalTrade(
+                                        tradeId: t.id,
+                                        trade: t,
+                                        closePrice: livePrice,
+                                        reason: 'MANUAL_CLOSE',
+                                      );
+                                },
+                        ),
+                        if (unrealized != null)
+                          Text(
+                            '${unrealized >= 0 ? '+' : ''}\$${fmt.format(unrealized)}',
+                            style: TextStyle(
+                                color: unrealizedColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700),
+                          )
+                        else
+                          const Text('—', style: TextStyle(color: Colors.white38, fontSize: 12)),
+                      ]),
+                      const SizedBox(height: 8),
+                      Row(children: [
+                        _Detail2('Entry', '\$${fmt.format(t.entryPrice)}'),
+                        _Detail2('TP', '\$${fmt.format(t.takeProfit)}',
+                            color: green),
+                        _Detail2('SL', '\$${fmt.format(t.stopLoss)}',
+                            color: Colors.redAccent),
+                        _Detail2('Qty', t.quantity.toStringAsFixed(4)),
+                      ]),
+                      if (livePrice != null) ...[
+                        const SizedBox(height: 4),
+                        Row(children: [
+                          _Detail2('Live', '\$${fmt.format(livePrice)}'),
+                          _Detail2('R/R', '${t.riskRewardRatio.toStringAsFixed(2)}x'),
+                          _Detail2('Value', '\$${fmt.format(t.positionValue)}'),
+                          _Detail2('P/L %',
+                              '${(estimate?.pnlPercent ?? 0).toStringAsFixed(2)}%'),
+                        ]),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ],
+
+          if (closedTrades.isNotEmpty) ...[
+            if (activeTrades.isNotEmpty)
+              const Divider(height: 20, color: Colors.white12),
+            const Text('RECENT CLOSED',
+                style: TextStyle(
+                    color: Colors.white30,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.2)),
+            const SizedBox(height: 8),
+            ...closedTrades.take(5).map((t) {
+              final isLong = t.isLong;
+              final dirColor = isLong ? green : Colors.redAccent;
+              final netPnl = t.netPnl ?? 0;
+              final pnlColor = netPnl >= 0 ? green : Colors.redAccent;
+              final reasonLabel = switch (t.closeReason) {
+                'TP_HIT' => 'TP Hit',
+                'SL_HIT' => 'SL Hit',
+                'MANUAL_CLOSE' => 'Manual Close',
+                'MANUAL' => 'Manual',
+                _ => 'Closed',
+              };
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: dirColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(isLong ? 'LONG' : 'SHORT',
+                        style: TextStyle(
+                            color: dirColor, fontSize: 9, fontWeight: FontWeight.w800)),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(t.symbol,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700)),
+                        Text(
+                          '\$${fmt.format(t.entryPrice)} → \$${fmt.format(t.closePrice ?? 0)}  ·  $reasonLabel'
+                          '${t.closedAt != null ? '  ·  ${dateFmt.format(t.closedAt!)}' : ''}',
+                          style: const TextStyle(color: Colors.white38, fontSize: 10),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    '${netPnl >= 0 ? '+' : ''}\$${fmt.format(netPnl)}',
+                    style: TextStyle(
+                        color: pnlColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700),
+                  ),
+                ]),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Detail2 extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color? color;
+  const _Detail2(this.label, this.value, {this.color});
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label,
+                style: const TextStyle(color: Colors.white30, fontSize: 9)),
+            const SizedBox(height: 1),
+            Text(value,
+                style: TextStyle(
+                    color: color ?? Colors.white60,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis),
+          ],
+        ),
+      );
 }

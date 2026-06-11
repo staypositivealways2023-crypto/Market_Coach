@@ -10,6 +10,7 @@ import '../../../services/usage_analytics_service.dart';
 import '../../../theme/app_tokens.dart';
 import '../../jarvis_voice/data/models/voice_session_bootstrap.dart';
 import '../../jarvis_voice/presentation/providers/voice_session_provider.dart';
+import '../data/jarvis_session_repository.dart';
 import '../providers/jarvis_chat_provider.dart';
 import 'widgets/chat_bubble.dart';
 
@@ -94,6 +95,32 @@ class _JarvisChatScreenState extends ConsumerState<JarvisChatScreen>
   void _sendSuggestion(String text) {
     _inputCtrl.text = text;
     _send();
+  }
+
+  // ── Session history ────────────────────────────────────────────────────────
+
+  Future<void> _showSessionHistory() async {
+    // Load sessions in the background while sheet opens
+    ref.read(jarvisChatProvider.notifier).loadSessionHistory();
+
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: AppColors.bgElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      isScrollControlled: true,
+      builder: (_) => _SessionHistorySheet(
+        onSelectSession: (sessionId) {
+          Navigator.of(context).pop();
+          ref.read(jarvisChatProvider.notifier).switchSession(sessionId);
+        },
+        onNewSession: () {
+          Navigator.of(context).pop();
+          ref.read(jarvisChatProvider.notifier).clearHistory();
+        },
+      ),
+    );
   }
 
   // ── Voice ──────────────────────────────────────────────────────────────────
@@ -208,6 +235,7 @@ class _JarvisChatScreenState extends ConsumerState<JarvisChatScreen>
               isOnline: chatState.isOnline,
               onSend: _send,
               onMicTap: isGuest ? null : _startVoice,
+              onHistoryTap: isGuest ? null : _showSessionHistory,
               onAttachTap: isGuest
                   ? null
                   : () => ref
@@ -569,6 +597,7 @@ class _TextInputBar extends StatelessWidget {
     required this.isOnline,
     required this.onSend,
     this.onMicTap,
+    this.onHistoryTap,
     this.onAttachTap,
   });
 
@@ -578,6 +607,7 @@ class _TextInputBar extends StatelessWidget {
   final bool isOnline;
   final VoidCallback onSend;
   final VoidCallback? onMicTap;
+  final VoidCallback? onHistoryTap;
   final VoidCallback? onAttachTap;
 
   @override
@@ -618,6 +648,31 @@ class _TextInputBar extends StatelessWidget {
                   Icons.mic_none_rounded,
                   size: 20,
                   color: AppColors.accent,
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+          ],
+
+          // History button — authenticated users only
+          if (onHistoryTap != null) ...[
+            GestureDetector(
+              onTap: onHistoryTap,
+              child: Tooltip(
+                message: 'Chat history',
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.card,
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: const Icon(
+                    Icons.history_rounded,
+                    size: 20,
+                    color: AppColors.textMuted,
+                  ),
                 ),
               ),
             ),
@@ -1164,5 +1219,171 @@ class _PulsingOrbState extends State<_PulsingOrb>
         child: const Icon(Icons.smart_toy_outlined, size: 32, color: Colors.white),
       ),
     );
+  }
+}
+
+// Session history sheet
+
+/// Bottom sheet listing the user's past Jarvis conversations.
+class _SessionHistorySheet extends ConsumerWidget {
+  const _SessionHistorySheet({
+    required this.onSelectSession,
+    required this.onNewSession,
+  });
+
+  final void Function(String sessionId) onSelectSession;
+  final VoidCallback onNewSession;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final chatState = ref.watch(jarvisChatProvider);
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.55,
+      minChildSize: 0.35,
+      maxChildSize: 0.85,
+      expand: false,
+      builder: (_, scrollCtrl) {
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.border,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
+              child: Row(
+                children: [
+                  const Icon(Icons.history_rounded,
+                      size: 18, color: AppColors.accent),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text('Chat History', style: AppText.bodyStrong),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: onNewSession,
+                    icon: const Icon(Icons.add_rounded,
+                        size: 16, color: AppColors.accent),
+                    label: Text('New chat',
+                        style: AppText.micro
+                            .copyWith(color: AppColors.accent)),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(color: AppColors.divider, height: 1),
+            Expanded(
+              child: chatState.isLoadingSessions
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                          color: AppColors.accent, strokeWidth: 2))
+                  : chatState.sessions.isEmpty
+                      ? Center(
+                          child: Text(
+                            'No saved conversations yet.',
+                            style: AppText.body
+                                .copyWith(color: AppColors.textFaint),
+                          ),
+                        )
+                      : ListView.separated(
+                          controller: scrollCtrl,
+                          padding: const EdgeInsets.symmetric(
+                              vertical: AppSpacing.sm),
+                          itemCount: chatState.sessions.length,
+                          separatorBuilder: (_, __) => const Divider(
+                              color: AppColors.divider,
+                              height: 1,
+                              indent: 16,
+                              endIndent: 16),
+                          itemBuilder: (_, i) {
+                            final session = chatState.sessions[i];
+                            final isActive =
+                                session.sessionId == chatState.sessionId;
+                            return ListTile(
+                              dense: true,
+                              leading: Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: isActive
+                                      ? AppColors.accent.withValues(alpha: 0.15)
+                                      : AppColors.card,
+                                  border: Border.all(
+                                    color: isActive
+                                        ? AppColors.accent.withValues(alpha: 0.4)
+                                        : AppColors.border,
+                                  ),
+                                ),
+                                child: Icon(
+                                  Icons.chat_bubble_outline_rounded,
+                                  size: 16,
+                                  color: isActive
+                                      ? AppColors.accent
+                                      : AppColors.textMuted,
+                                ),
+                              ),
+                              title: Text(
+                                session.title,
+                                style: AppText.body.copyWith(
+                                  color: isActive
+                                      ? AppColors.textPrimary
+                                      : AppColors.textSecondary,
+                                  fontWeight: isActive
+                                      ? FontWeight.w600
+                                      : FontWeight.normal,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                _formatDate(session.lastMessageAt),
+                                style: AppText.micro
+                                    .copyWith(color: AppColors.textFaint),
+                              ),
+                              trailing: isActive
+                                  ? const Icon(Icons.check_rounded,
+                                      size: 16, color: AppColors.accent)
+                                  : null,
+                              onTap: isActive
+                                  ? null
+                                  : () => onSelectSession(session.sessionId),
+                            );
+                          },
+                        ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _formatDate(DateTime dt) {
+    final now = DateTime.now();
+    final diff = now.difference(dt);
+    if (diff.inDays == 0) {
+      final h = dt.hour.toString().padLeft(2, '0');
+      final m = dt.minute.toString().padLeft(2, '0');
+      return '$h:$m';
+    }
+    if (diff.inDays == 1) return 'Yesterday';
+    final weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    if (diff.inDays < 7) return weekdays[dt.weekday - 1];
+    final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[dt.month - 1]} ${dt.day}';
   }
 }

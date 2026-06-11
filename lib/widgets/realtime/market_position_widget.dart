@@ -28,24 +28,33 @@ class MarketPositionWidget extends StatelessWidget {
     final patterns = signal.patterns;
 
     return Container(
+      width: double.infinity,
+      clipBehavior: Clip.hardEdge,
       decoration: BoxDecoration(
-        color: const Color(0xFF111925),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        color: const Color(0xFF10141C),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // ── Header ────────────────────────────────────────────────
           Row(children: [
-            const Text('MARKET POSITION',
+            const Expanded(child: Text('MARKET POSITION',
                 style: TextStyle(
                     color: Colors.white38,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6)),
-            const Spacer(),
+                    letterSpacing: 0.6))),
+            const SizedBox(width: 8),
             _TrendBadge(
               trend: patterns?.trend ?? 'SIDEWAYS',
               strength: patterns?.trendStrength ?? 'WEAK',
@@ -53,35 +62,27 @@ class MarketPositionWidget extends StatelessWidget {
           ]),
           const SizedBox(height: 14),
 
-          // ── Two-column layout ──────────────────────────────────────
-          Row(
+          // ── Centered gauge + stacked details ──────────────────
+          Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Left: sentiment gauge
-              _SentimentGauge(score: score, label: label),
-              const SizedBox(width: 16),
-              // Right: signal counts + S/R bars
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SignalCountRow(bullish: bullish, bearish: bearish, total: total),
-                    const SizedBox(height: 12),
-                    if (patterns != null && patterns.supportResistance.isNotEmpty)
-                      _SRBars(
-                        levels: patterns.supportResistance,
-                        currentPrice: currentPrice,
-                      ),
-                  ],
+              Center(child: _SentimentGauge(score: score, label: label)),
+              const SizedBox(height: 16),
+              _SignalCountRow(bullish: bullish, bearish: bearish, total: total),
+              if (patterns != null && patterns.supportResistance.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _SRBars(
+                  levels: patterns.supportResistance,
+                  currentPrice: currentPrice,
                 ),
-              ),
+              ],
             ],
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
 
           // ── Indicator chips row ────────────────────────────────────
-          _IndicatorChips(signal: signal),
+          SizedBox(width: double.infinity, child: _IndicatorChips(signal: signal)),
         ],
       ),
     );
@@ -157,30 +158,35 @@ class _SentimentGauge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    width: 110,
-    height: 72,
+    width: 200,
+    height: 120,
     child: CustomPaint(
       painter: _GaugePainter(score: score.clamp(0.0, 1.0)),
+      // Score + label centred inside the arc, above the pivot point.
       child: Align(
-        alignment: const Alignment(0, 0.7),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(
-            '${(score * 100).round()}',
-            style: const TextStyle(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                height: 1.0),
-          ),
-          Text(
-            _shortLabel(label),
-            style: TextStyle(
-                color: _labelColor(label),
-                fontSize: 8,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.3),
-          ),
-        ]),
+        alignment: const Alignment(0, 0.45),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${(score * 100).round()}',
+              style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  height: 1.0),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              _shortLabel(label),
+              style: TextStyle(
+                  color: _labelColor(label),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.4),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -206,71 +212,60 @@ class _GaugePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Pivot sits near the bottom so the upper semicircle fills the canvas.
     final cx = size.width / 2;
-    final cy = size.height * 0.88;
-    final r  = size.width * 0.46;
-    const strokeW = 8.0;
+    final cy = size.height * 0.82;
+    final r  = size.width * 0.38;   // 76 px for 200 px width
+    const strokeW = 11.0;
 
     final rect = Rect.fromCircle(center: Offset(cx, cy), radius: r);
 
-    // Track (grey arc)
+    // ── Background arc (full semicircle, subtle grey) ──────────────────
     canvas.drawArc(
       rect, math.pi, math.pi, false,
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.08)
+        ..color = Colors.white.withValues(alpha: 0.15)
         ..strokeWidth = strokeW
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round,
     );
 
-    // Coloured progress arc
-    final arcColor = Color.lerp(
-      const Color(0xFFFF4D6A),
-      const Color(0xFF00C896),
-      score,
-    )!;
-    canvas.drawArc(
-      rect, math.pi, math.pi * score, false,
-      Paint()
-        ..color = arcColor
-        ..strokeWidth = strokeW
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round,
-    );
+    // ── Foreground arc (red → yellow → green, fills to score) ──────────
+    if (score > 0) {
+      canvas.drawArc(
+        rect, math.pi, math.pi * score, false,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            Offset(cx - r, cy),
+            Offset(cx + r, cy),
+            const [Color(0xFFFF4D6A), Color(0xFFFFB300), Color(0xFF00E0A4)],
+            [0.0, 0.5, 1.0],
+          )
+          ..strokeWidth = strokeW
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round,
+      );
+    }
 
-    // Needle
+    // ── Needle: from pivot centre to arc edge at score angle ───────────
+    // angle = π (left) at score 0 → 3π/2 (top) at 0.5 → 2π (right) at 1
     final angle = math.pi + math.pi * score;
-    final needleEnd = Offset(
-      cx + (r - strokeW / 2) * math.cos(angle),
-      cy + (r - strokeW / 2) * math.sin(angle),
-    );
+    final needleLen = r * 0.80;
     canvas.drawLine(
-      Offset(cx, cy), needleEnd,
+      Offset(cx, cy),
+      Offset(cx + needleLen * math.cos(angle), cy + needleLen * math.sin(angle)),
       Paint()
         ..color = Colors.white
-        ..strokeWidth = 2.0
+        ..strokeWidth = 2.5
         ..strokeCap = StrokeCap.round,
     );
-    canvas.drawCircle(Offset(cx, cy), 3, Paint()..color = Colors.white);
 
-    // "Sell" / "Buy" end labels
-    final sellTp = TextPainter(
-      text: const TextSpan(
-          text: 'Sell',
-          style: TextStyle(
-              color: Color(0xFFFF4D6A), fontSize: 7, fontWeight: FontWeight.w700)),
-      textDirection: ui.TextDirection.ltr,
-    )..layout();
-    sellTp.paint(canvas, Offset(0, cy - sellTp.height / 2));
-
-    final buyTp = TextPainter(
-      text: const TextSpan(
-          text: 'Buy',
-          style: TextStyle(
-              color: Color(0xFF00C896), fontSize: 7, fontWeight: FontWeight.w700)),
-      textDirection: ui.TextDirection.ltr,
-    )..layout();
-    buyTp.paint(canvas, Offset(size.width - buyTp.width, cy - buyTp.height / 2));
+    // Pivot dot
+    canvas.drawCircle(
+      Offset(cx, cy),
+      4.0,
+      Paint()..color = Colors.white,
+    );
   }
 
   @override
@@ -403,9 +398,11 @@ class _SRBars extends StatelessWidget {
 
       // Gradient bar with current price dot
       SizedBox(
+        width: double.infinity,
         height: 14,
         child: LayoutBuilder(builder: (_, c) {
-          final w = c.maxWidth;
+          final w = c.maxWidth.isFinite ? c.maxWidth : 0.0;
+          if (w <= 0) return const SizedBox.shrink();
           final dotX = (ratio * w).clamp(6.0, w - 6.0);
           return Stack(children: [
             // Track
@@ -491,7 +488,7 @@ class _IndicatorChips extends StatelessWidget {
 
     return Wrap(
       spacing: 6,
-      runSpacing: 6,
+      runSpacing: 8,
       children: chips.map((c) => _IndicatorChip(chip: c)).toList(),
     );
   }

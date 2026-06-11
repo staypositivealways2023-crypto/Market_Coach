@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/jarvis_voice/presentation/providers/voice_session_provider.dart';
+import '../providers/pulse_provider.dart';
 import '../screens/coach/coach_screen.dart';
 import '../screens/home/home_screen.dart';
 import '../screens/portfolio/portfolio_screen.dart';
@@ -62,38 +63,41 @@ class _RootShellState extends ConsumerState<RootShell>
     ProfileScreen(),
   ];
 
-  static const _navItems = <FloatingNavItem>[
-    FloatingNavItem(
-      icon: Icons.home_outlined,
-      activeIcon: Icons.home_rounded,
-      label: 'Home',
-    ),
-    FloatingNavItem(
-      icon: Icons.candlestick_chart_outlined,
-      activeIcon: Icons.candlestick_chart,
-      label: 'Trade',
-    ),
-    FloatingNavItem(
-      icon: Icons.auto_awesome_outlined,
-      activeIcon: Icons.auto_awesome,
-      label: 'Coach',
-    ),
-    FloatingNavItem(
-      icon: Icons.pie_chart_outline_rounded,
-      activeIcon: Icons.pie_chart_rounded,
-      label: 'Portfolio',
-    ),
-    FloatingNavItem(
-      icon: Icons.account_circle_outlined,
-      activeIcon: Icons.account_circle,
-      label: 'Profile',
-    ),
-  ];
-
   void _onItemTapped(int index) => setState(() => _selectedIndex = index);
 
   @override
   Widget build(BuildContext context) {
+    final pulseCount = ref.watch(unseenPulseCountProvider);
+
+    final navItems = <FloatingNavItem>[
+      FloatingNavItem(
+        icon: Icons.home_outlined,
+        activeIcon: Icons.home_rounded,
+        label: 'Home',
+        badgeCount: pulseCount,
+      ),
+      const FloatingNavItem(
+        icon: Icons.candlestick_chart_outlined,
+        activeIcon: Icons.candlestick_chart,
+        label: 'Trade',
+      ),
+      const FloatingNavItem(
+        icon: Icons.auto_awesome_outlined,
+        activeIcon: Icons.auto_awesome,
+        label: 'Coach',
+      ),
+      const FloatingNavItem(
+        icon: Icons.pie_chart_outline_rounded,
+        activeIcon: Icons.pie_chart_rounded,
+        label: 'Portfolio',
+      ),
+      const FloatingNavItem(
+        icon: Icons.account_circle_outlined,
+        activeIcon: Icons.account_circle,
+        label: 'Profile',
+      ),
+    ];
+
     return Scaffold(
       extendBody: true,
       backgroundColor: const Color(0xFF080C12),
@@ -128,7 +132,7 @@ class _RootShellState extends ConsumerState<RootShell>
           // Voice overlay bar — only visible during active sessions, hidden on Coach tab.
           VoiceOverlayBar(selectedIndex: _selectedIndex),
           FloatingBottomNav(
-            items: _navItems,
+            items: navItems,
             selectedIndex: _selectedIndex,
             onTap: _onItemTapped,
           ),

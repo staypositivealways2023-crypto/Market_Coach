@@ -38,6 +38,7 @@ class ComputedSignals(BaseModel):
     indicators: IndicatorSignals
     composite_score: float          # -1.0 to +1.0
     signal_label: SignalLabel
+    component_scores: Optional[dict] = None  # {"candle": 0.6, "rsi": -0.3, "macd": 0.8, "ema": 0.5, "bb": 0.2, "vol": 0.1}
 
 
 class ScenarioCase(BaseModel):

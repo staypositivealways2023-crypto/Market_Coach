@@ -114,6 +114,11 @@ service cloud.firestore {
         allow read, write: if isOwner(userId);
       }
 
+      // Paper trading directional orders (LONG / SHORT)
+      match /paper_trade_orders/{orderId} {
+        allow read, write: if isOwner(userId);
+      }
+
       // Feature usage analytics (written by UsageAnalyticsService)
       match /usage/{docId} {
         allow read, write: if isOwner(userId);

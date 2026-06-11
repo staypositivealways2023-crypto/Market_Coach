@@ -12,12 +12,13 @@ Intent routing:
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from app.graph.state import AnalystState
 from app.services.indicator_service import TechnicalIndicatorService
 from app.services.data_fetcher import MarketDataFetcher
 from app.services.valuation_service import ValuationService
+from app.services.signal_engine import SignalEngine
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 _indicator_svc = TechnicalIndicatorService()
 _fetcher = MarketDataFetcher()
 _valuation_svc = ValuationService()
+_sig_eng = SignalEngine()
 
 
 # ── Serialization helper ──────────────────────────────────────────────────────
@@ -46,8 +48,12 @@ def _dump(obj: Any) -> Any:
 
 # ── Intent handlers ───────────────────────────────────────────────────────────
 
-async def _handle_technical(symbol: str) -> dict:
-    """Fetch quote + 100-day candles + full indicator suite."""
+async def _handle_technical(symbol: str, calibrated_weights: Optional[dict] = None) -> tuple[dict, Optional[dict]]:
+    """Fetch quote + 100-day candles + full indicator suite + component scores.
+
+    Returns:
+        (tool_results_dict, component_scores_dict | None)
+    """
     results: dict = {}
 
     # Quote (async, multi-provider fallback chain)
@@ -56,13 +62,13 @@ async def _handle_technical(symbol: str) -> dict:
 
     if not quote:
         logger.warning("[tool_router] technical: no quote for %s — skipping indicators", symbol)
-        return results
+        return results, None
 
     # Candles (async, yfinance fallback)
     candles = await _fetcher.get_candles(symbol, interval="1d", limit=100)
     if not candles:
         logger.warning("[tool_router] technical: no candles for %s", symbol)
-        return results
+        return results, None
 
     # Indicator calculation is CPU-bound — run in thread pool to avoid blocking
     loop = asyncio.get_event_loop()
@@ -78,6 +84,21 @@ async def _handle_technical(symbol: str) -> dict:
     # Include last 30 candles for context (full 100 would bloat the prompt)
     results["candles_30d"] = _dump(candles[-30:])
 
+    # ── Signal Engine: compute component scores for accuracy learning ─────────
+    component_scores: Optional[dict] = None
+    try:
+        computed = await loop.run_in_executor(
+            None,
+            lambda: _sig_eng.run(candles, indicators, calibrated_weights=calibrated_weights),
+        )
+        component_scores = computed.component_scores
+        logger.debug(
+            "[tool_router] technical %s: composite=%.3f components=%s",
+            symbol, computed.composite_score, component_scores,
+        )
+    except Exception as exc:
+        logger.warning("[tool_router] SignalEngine failed for %s: %s", symbol, exc)
+
     logger.info(
         "[tool_router] technical %s: quote=%.2f rsi=%s atr=%s",
         symbol,
@@ -85,7 +106,7 @@ async def _handle_technical(symbol: str) -> dict:
         indicators.rsi.value if indicators and indicators.rsi else "N/A",
         indicators.atr if indicators else "N/A",
     )
-    return results
+    return results, component_scores
 
 
 async def _handle_fundamental(symbol: str) -> dict:
@@ -152,13 +173,16 @@ async def run(state: AnalystState) -> dict:
     """
     Dispatch to the correct data handler based on intent.
     All exceptions are caught; errors are logged but do not crash the graph.
+    Returns tool_results + signal_component_scores (when available) into state.
     """
     intent = state.get("intent", "general")
     symbol = state.get("symbol")
+    calibrated_weights = state.get("calibrated_weights")  # set by UIP loader (Layer 3)
 
     logger.info("[tool_router] intent=%s symbol=%s", intent, symbol)
 
     tool_results: dict = {}
+    signal_component_scores: Optional[dict] = None
 
     try:
         if not symbol:
@@ -166,7 +190,9 @@ async def run(state: AnalystState) -> dict:
             logger.info("[tool_router] no symbol — skipping data fetch (general intent)")
 
         elif intent == "technical":
-            tool_results = await _handle_technical(symbol)
+            tool_results, signal_component_scores = await _handle_technical(
+                symbol, calibrated_weights=calibrated_weights
+            )
 
         elif intent == "fundamental":
             tool_results = await _handle_fundamental(symbol)
@@ -183,4 +209,7 @@ async def run(state: AnalystState) -> dict:
         logger.exception("[tool_router] unhandled error for %s/%s: %s", intent, symbol, exc)
         tool_results["error"] = str(exc)
 
-    return {"tool_results": tool_results}
+    return {
+        "tool_results": tool_results,
+        "signal_component_scores": signal_component_scores,
+    }

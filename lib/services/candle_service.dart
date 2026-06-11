@@ -43,6 +43,10 @@ class BinanceCandleService {
   // is already in flight.
   bool _intentionalClose = false;
 
+  // Set true permanently once dispose() is called. Guards every async callback
+  // so nothing can schedule a reconnect or add to a controller after teardown.
+  bool _disposed = false;
+
   String _toBinanceInterval(String interval) {
     switch (interval) {
       case '1wk':
@@ -213,17 +217,19 @@ class BinanceCandleService {
 
       _log('Connected. Streaming: $streams');
 
-      // In web_socket_channel ≥ 3.x the TCP/DNS handshake error is surfaced
-      // on the `ready` Future, not on the stream — this is the line that was
-      // causing the "Unhandled Exception: WebSocketChannelException: SocketException"
-      // crash when Binance's hostname could not be resolved.
-      _channel!.ready.catchError((Object e) {
+      // In web_socket_channel ≥ 3.x the TCP/DNS handshake error surfaces on
+      // the `ready` Future rather than the stream. We must handle it here to
+      // prevent an unhandled exception crash when Binance is unreachable.
+      // Guard on _disposed so a late-firing future can't revive a dead service.
+      _channel!.ready.then((_) {}, onError: (Object e) {
+        if (_disposed || _intentionalClose) return;
         _log('WS ready error (connection failed): $e');
-        if (!_intentionalClose) _scheduleReconnect();
+        _scheduleReconnect();
       });
 
       _channel!.stream.listen(
         (message) {
+          if (_disposed) return;
           try {
             _handleMessage(message);
           } catch (e) {
@@ -231,11 +237,13 @@ class BinanceCandleService {
           }
         },
         onError: (Object e) {
+          if (_disposed || _intentionalClose) return;
           _log('WS stream error: $e');
-          if (!_intentionalClose) _scheduleReconnect();
+          _scheduleReconnect();
         },
         onDone: () {
-          if (!_intentionalClose) _scheduleReconnect();
+          if (_disposed || _intentionalClose) return;
+          _scheduleReconnect();
         },
         cancelOnError: false,
       );
@@ -306,6 +314,7 @@ class BinanceCandleService {
   }
 
   void _scheduleReconnect() {
+    if (_disposed || _intentionalClose) return;
     _reconnectTimer?.cancel();
 
     final delaySeconds = min(pow(2, _reconnectAttempts).toInt(), 30);
@@ -313,6 +322,7 @@ class BinanceCandleService {
 
     _log('Reconnecting in ${delaySeconds}s (attempt $_reconnectAttempts)');
     _reconnectTimer = Timer(Duration(seconds: delaySeconds), () {
+      if (_disposed) return;
       _disconnect();
       _connect();
     });
@@ -327,6 +337,12 @@ class BinanceCandleService {
 
   void dispose() {
     _log('Disposing candle service');
+    // Set flags FIRST so any in-flight async callbacks (ready.then, onError,
+    // onDone, timer callbacks) see _disposed = true and bail immediately,
+    // preventing spurious reconnects or adds to closed StreamControllers.
+    _disposed = true;
+    _intentionalClose = true;
+
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _disconnect();

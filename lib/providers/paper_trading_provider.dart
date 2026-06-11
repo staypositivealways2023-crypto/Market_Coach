@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/paper_account.dart';
+import '../models/paper_trade_order.dart';
 import '../services/paper_trading_service.dart';
 import 'auth_provider.dart';
 import 'firebase_provider.dart';
@@ -30,4 +31,25 @@ final paperTransactionsProvider = StreamProvider<List<PaperTransaction>>((ref) {
   final service = ref.watch(paperTradingServiceProvider);
   if (service == null) return Stream.value([]);
   return service.streamTransactions();
+});
+
+/// Real-time stream of all open LONG/SHORT directional trades.
+final activeTradesProvider = StreamProvider<List<PaperTradeOrder>>((ref) {
+  final service = ref.watch(paperTradingServiceProvider);
+  if (service == null) return Stream.value([]);
+  return service.streamActiveTrades();
+});
+
+final activeTradesForSymbolProvider =
+    StreamProvider.family<List<PaperTradeOrder>, String>((ref, symbol) {
+  final service = ref.watch(paperTradingServiceProvider);
+  if (service == null) return Stream.value([]);
+  return service.streamActiveTradesForSymbol(symbol);
+});
+
+/// Real-time stream of closed directional trades.
+final closedTradesProvider = StreamProvider<List<PaperTradeOrder>>((ref) {
+  final service = ref.watch(paperTradingServiceProvider);
+  if (service == null) return Stream.value([]);
+  return service.streamClosedTrades();
 });

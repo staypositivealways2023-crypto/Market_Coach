@@ -68,12 +68,12 @@ def _build_crew(symbol: str, uid: str, user_level: str):
         ollama_llm   = LLM(model="ollama/mistral",             base_url=ollama_base)
         deepseek_llm = LLM(model=f"ollama/{deepseek_model}",  base_url=ollama_base,
                            temperature=0.3, max_tokens=2000)
-        claude_llm   = LLM(model="claude-sonnet-4-6",          api_key=claude_key)
+        claude_llm   = LLM(model="claude-haiku-4-5-20251001",   api_key=claude_key)
     except Exception:
         # crewai LLM class not available — use string shorthand
         ollama_llm   = "ollama/mistral"
         deepseek_llm = f"ollama/{deepseek_model}"
-        claude_llm   = "anthropic/claude-sonnet-4-6"
+        claude_llm   = "anthropic/claude-haiku-4-5-20251001"
 
     # ── Agents ──────────────────────────────────────────────────────────────
 

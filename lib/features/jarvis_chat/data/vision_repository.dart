@@ -64,6 +64,24 @@ class ChartAnalysis {
         tokensUsed: j['tokens_used'] as int? ?? 0,
       );
 
+  Map<String, dynamic> toJson() => {
+        'symbol': symbol,
+        'timeframe': timeframe,
+        'trend': trend,
+        'trend_confidence': trendConfidence,
+        'patterns': patterns,
+        'support_levels': supportLevels,
+        'resistance_levels': resistanceLevels,
+        'volume_analysis': volumeAnalysis,
+        'indicator_readings': indicatorReadings,
+        'key_signals': keySignals,
+        'scenario': scenario.toJson(),
+        'summary': summary,
+        'narration': narration,
+        'confidence': confidence,
+        'tokens_used': tokensUsed,
+      };
+
   static List<String> _strings(dynamic v) {
     if (v is List) return v.map((e) => e.toString()).toList();
     return [];
@@ -86,6 +104,8 @@ class ScenarioCard {
         base: j['base'] as String? ?? '',
         bear: j['bear'] as String? ?? '',
       );
+
+  Map<String, dynamic> toJson() => {'bull': bull, 'base': base, 'bear': bear};
 }
 
 /// HTTP client for /api/analyst/vision.

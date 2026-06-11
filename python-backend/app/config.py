@@ -44,11 +44,18 @@ class Settings(BaseSettings):
     # NEVER enable in production.  Set DEV_BYPASS_AUTH=true in .env for local dev.
     DEV_BYPASS_AUTH: bool = False
 
-    # Jarvis local AI — set JARVIS_URL to the address of your running Jarvis API.
-    # Default assumes both services run on the same machine.
-    # Set JARVIS_URL=http://<host-ip>:7700 when running on separate machines.
+    # Admin email — grants access to global accuracy endpoints
+    ADMIN_EMAIL: str = "sandippandey01.sp@gmail.com"
+
+    # Jarvis local AI — legacy separate Jarvis service (kept for compatibility).
+    # The chat adapter now calls Ollama directly; JARVIS_URL is ignored unless
+    # you run a standalone Jarvis server.
     JARVIS_URL: str = "http://localhost:7700"
     JARVIS_TIMEOUT_SECONDS: int = 25
+
+    # Model used by the Jarvis chat adapter when calling Ollama directly.
+    # Must be pulled first: docker exec market-coach-ollama ollama pull qwen3:4b
+    JARVIS_OLLAMA_MODEL: str = "qwen3:4b"
 
     # API Rate Limits (requests per minute)
     ALPHA_VANTAGE_RATE_LIMIT: int = 5
@@ -105,8 +112,8 @@ class Settings(BaseSettings):
     # Deepgram STT
     DEEPGRAM_API_KEY: str = ""
 
-    # Ollama
-    OLLAMA_BASE_URL: str = "http://ollama:11434"
+    # Ollama — docker-compose overrides this to http://ollama:11434 via env var
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
 
     # Analyst Graph models & limits
     ANALYST_DEEPSEEK_MODEL: str = "deepseek-r1:14b"
@@ -115,6 +122,36 @@ class Settings(BaseSettings):
     ANALYST_MAX_REASONING_TOKENS: int = 1500
     ANALYST_VERIFICATION_THRESHOLD: float = 0.75
     ANALYST_MAX_RETRIES: int = 2
+
+    # ── Evidence Pipeline (low-cost analyst, 2026-05-25) ─────────────────────
+    # Set USE_EVIDENCE_PIPELINE=true to activate the new evidence_collector →
+    # factor_scorer → reasoning_v2 → deterministic_check path.
+    # Set to false to fall back to the old tool_router → deepseek → claude path.
+    USE_EVIDENCE_PIPELINE: bool = True
+
+    # Cheap reasoning model — primary (local preferred)
+    # Try pulling with: docker exec market-coach-ollama ollama pull qwen3:4b
+    ANALYST_REASONING_MODEL: str = "qwen3:4b"
+
+    # Fallback hosted models (used if Ollama is unreachable)
+    # Groq: free tier, very fast — get key at console.groq.com
+    GROQ_API_KEY: str = ""
+    GROQ_REASONING_MODEL: str = "llama-3.3-70b-versatile"
+
+    # Together AI: deepseek-r1 hosted cheaply
+    TOGETHER_API_KEY: str = ""
+    TOGETHER_REASONING_MODEL: str = "deepseek-ai/DeepSeek-R1"
+
+    # Model fallback order for evidence-pipeline reasoning node.
+    # Each entry: "type:model" — code resolves in order until one succeeds.
+    # Claude entries are last-resort only.
+    REASONING_MODEL_CHAIN: List[str] = [
+        "ollama:qwen3:4b",
+        "ollama:deepseek-r1:14b",
+        "groq:llama-3.3-70b-versatile",
+        "together:deepseek-ai/DeepSeek-R1",
+        "anthropic:claude-haiku-4-5-20251001",
+    ]
 
     model_config = SettingsConfigDict(
         env_file=".env",

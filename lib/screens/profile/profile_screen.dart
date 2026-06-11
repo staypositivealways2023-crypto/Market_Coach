@@ -12,6 +12,7 @@ import '../../providers/subscription_provider.dart';
 import '../../services/auth_service.dart';
 import '../../services/notification_service.dart';
 import '../../widgets/glass_card.dart';
+import '../../widgets/user_memory_profile_card.dart';
 import '../auth/login_screen.dart';
 import '../auth/signup_screen.dart';
 import 'memory_timeline_screen.dart';
@@ -258,6 +259,11 @@ class ProfileScreen extends ConsumerWidget {
 
         // ── Analyst Memory (Phase 4) ───────────────────────────────────────
         if (!isGuest) _AnalystMemoryTile(ref: ref),
+
+        const SizedBox(height: 12),
+
+        // ── Advisor Memory Profile Card (Phase B) ─────────────────────────
+        if (!isGuest) const UserMemoryProfileCard(),
 
         const SizedBox(height: 12),
 

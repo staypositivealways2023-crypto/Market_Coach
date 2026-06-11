@@ -55,12 +55,6 @@ class PaperHolding {
       ? DateTime.now().difference(firstPurchasedAt!).inDays
       : null;
 
-  /// True if held < 1 year (short-term capital gains apply).
-  bool get isShortTerm => (holdingDays ?? 0) < 365;
-
-  /// Applicable capital gains tax rate.
-  double get taxRate => isShortTerm ? 0.22 : 0.15;
-
   factory PaperHolding.fromMap(Map<String, dynamic> map) {
     return PaperHolding(
       symbol: map['symbol'] as String,
@@ -91,7 +85,6 @@ class PaperHoldingWithValue {
   double get avgCost => holding.avgCost;
   double get totalCost => holding.totalCost;
   int? get holdingDays => holding.holdingDays;
-  bool get isShortTerm => holding.isShortTerm;
 
   double? get currentValue => currentPrice != null ? shares * currentPrice! : null;
   double? get unrealizedPnl => currentValue != null ? currentValue! - totalCost : null;
@@ -99,26 +92,26 @@ class PaperHoldingWithValue {
       unrealizedPnl != null && totalCost > 0 ? (unrealizedPnl! / totalCost) * 100 : null;
   bool get isPositive => (unrealizedPnl ?? 0) >= 0;
 
-  /// Estimated tax if sold now at currentPrice (only on profit).
-  double? get estimatedTax {
-    final pnl = unrealizedPnl;
-    if (pnl == null || pnl <= 0) return 0;
-    return pnl * holding.taxRate;
-  }
+  /// Short-term if held ≤365 days (or purchase date unknown).
+  bool get isShortTerm => (holdingDays ?? 0) <= 365;
 
-  /// After-tax profit if sold now.
-  double? get afterTaxPnl {
+  /// Estimated commission if sold now at currentPrice (0.3% of current value).
+  double? get estimatedCommission =>
+      currentValue != null ? currentValue! * 0.003 : null;
+
+  /// After-commission P&L if sold now.
+  double? get afterCommissionPnl {
     final pnl = unrealizedPnl;
     if (pnl == null) return null;
-    return pnl - (estimatedTax ?? 0);
+    return pnl - (estimatedCommission ?? 0);
   }
 
-  /// Profit margin = after-tax profit / current value × 100.
+  /// Profit margin = after-commission P&L / current value × 100.
   double? get profitMarginPct {
     final cv = currentValue;
-    final atp = afterTaxPnl;
-    if (cv == null || atp == null || cv == 0) return null;
-    return (atp / cv) * 100;
+    final acp = afterCommissionPnl;
+    if (cv == null || acp == null || cv == 0) return null;
+    return (acp / cv) * 100;
   }
 }
 
@@ -126,17 +119,15 @@ class PaperHoldingWithValue {
 
 class PaperTransaction {
   final String id;
-  final String type; // BUY | SELL
+  final String type; // 'BUY' | 'SELL'
   final String symbol;
   final String name;
   final double shares;
   final double price; // execution price
   final double totalValue; // shares × price
-  final double? realizedPnl; // gross P&L on SELL (before tax)
-  final double? taxPaid; // capital gains tax deducted
-  final double? afterTaxPnl; // realizedPnl - taxPaid
-  final double? taxRate; // 0.22 or 0.15
-  final int? holdingDays; // days held before selling
+  final double? realizedPnl; // gross P&L on SELL (before commission)
+  final double? commission; // 0.3% of totalValue on SELL
+  final double? afterCommissionPnl; // realizedPnl - commission
   final double cashAfter;
   final DateTime timestamp;
 
@@ -149,26 +140,32 @@ class PaperTransaction {
     required this.price,
     required this.totalValue,
     this.realizedPnl,
-    this.taxPaid,
-    this.afterTaxPnl,
-    this.taxRate,
-    this.holdingDays,
+    this.commission,
+    this.afterCommissionPnl,
     required this.cashAfter,
     required this.timestamp,
   });
 
   bool get isBuy => type == 'BUY';
-  bool get isShortTerm => (holdingDays ?? 0) < 365;
 
-  /// Net profit as a % of total sale value (after tax).
+  /// Net profit as a % of total sale value (after commission).
   double? get profitMarginPct {
     if (realizedPnl == null || totalValue == 0) return null;
-    final net = afterTaxPnl ?? realizedPnl!;
+    final net = afterCommissionPnl ?? realizedPnl!;
     return (net / totalValue) * 100;
   }
 
   factory PaperTransaction.fromDoc(DocumentSnapshot doc) {
     final map = doc.data() as Map<String, dynamic>;
+    // Read commission — falls back to legacy tax_paid field for old records.
+    final commission =
+        (map['commission'] as num?)?.toDouble() ??
+        (map['tax_paid'] as num?)?.toDouble();
+    final realizedPnl = (map['realized_pnl'] as num?)?.toDouble();
+    final afterCommissionPnl =
+        (map['after_commission_pnl'] as num?)?.toDouble() ??
+        (map['after_tax_pnl'] as num?)?.toDouble();
+
     return PaperTransaction(
       id: doc.id,
       type: map['type'] as String,
@@ -177,11 +174,9 @@ class PaperTransaction {
       shares: (map['shares'] as num).toDouble(),
       price: (map['price'] as num).toDouble(),
       totalValue: (map['total_value'] as num).toDouble(),
-      realizedPnl: (map['realized_pnl'] as num?)?.toDouble(),
-      taxPaid: (map['tax_paid'] as num?)?.toDouble(),
-      afterTaxPnl: (map['after_tax_pnl'] as num?)?.toDouble(),
-      taxRate: (map['tax_rate'] as num?)?.toDouble(),
-      holdingDays: (map['holding_days'] as num?)?.toInt(),
+      realizedPnl: realizedPnl,
+      commission: commission,
+      afterCommissionPnl: afterCommissionPnl,
       cashAfter: (map['cash_after'] as num).toDouble(),
       timestamp: _ts(map['created_at']),
     );

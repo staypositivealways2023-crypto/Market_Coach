@@ -68,19 +68,36 @@ class MoneyFlowWidget extends StatelessWidget {
     final netBull = data.buyRatio >= 0.5;
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF111925),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        color: const Color(0xFF10141C),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Text('MONEY FLOW', style: TextStyle(color: Colors.white38, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.6)),
+            const Expanded(
+              child: Text(
+                'MONEY FLOW  (30 candles)',
+                style: TextStyle(
+                  color: Colors.white38,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             const SizedBox(width: 8),
-            const Text('(30 candles)', style: TextStyle(color: Colors.white24, fontSize: 9)),
-            const Spacer(),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
               decoration: BoxDecoration(
@@ -88,7 +105,7 @@ class MoneyFlowWidget extends StatelessWidget {
                 borderRadius: BorderRadius.circular(5),
                 border: Border.all(color: (netBull ? green : red).withValues(alpha: 0.3)),
               ),
-              child: Text(netBull ? '▲ Net Buying' : '▼ Net Selling',
+              child: Text(netBull ? 'Net Buying' : 'Net Selling',
                   style: TextStyle(color: netBull ? green : red, fontSize: 9, fontWeight: FontWeight.w700)),
             ),
           ]),
@@ -109,23 +126,24 @@ class MoneyFlowWidget extends StatelessWidget {
               const SizedBox(height: 5),
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
-                child: SizedBox(height: 8, child: Row(children: [
-                  Expanded(flex: buyPct, child: Container(color: green)),
-                  Expanded(flex: sellPct, child: Container(color: red)),
+                child: SizedBox(height: 10, child: Row(children: [
+                  Expanded(flex: buyPct.clamp(1, 99).toInt(), child: Container(color: green)),
+                  Expanded(flex: sellPct.clamp(1, 99).toInt(), child: Container(color: red)),
                 ])),
               ),
             ]),
             const SizedBox(height: 14),
-            Row(children: [
-              _StatBlock(label: 'Buy Volume', value: _fmtVol(data.buyVol), color: green),
-              const SizedBox(width: 12),
-              _StatBlock(label: 'Sell Volume', value: _fmtVol(data.sellVol), color: red),
-              if (data.totalVal > 0) ...[
-                const SizedBox(width: 12),
-                _StatBlock(label: 'Net Flow', value: _fmtVal((data.buyVal - data.sellVal).abs()),
-                    color: netBull ? green : red, prefix: netBull ? '+' : '-'),
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                _StatBlock(label: 'Buy Volume', value: _fmtVol(data.buyVol), color: green),
+                _StatBlock(label: 'Sell Volume', value: _fmtVol(data.sellVol), color: red),
+                if (data.totalVal > 0)
+                  _StatBlock(label: 'Net Flow', value: _fmtVal((data.buyVal - data.sellVal).abs()),
+                      color: netBull ? green : red, prefix: netBull ? '+' : '-'),
               ],
-            ]),
+            ),
             if (data.dailyBars.length >= 2) ...[
               const SizedBox(height: 14),
               const Text('DAILY FLOW', style: TextStyle(color: Colors.white38, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 0.4)),
@@ -262,7 +280,8 @@ class _StatBlock extends StatelessWidget {
   const _StatBlock({required this.label, required this.value, required this.color, this.prefix = ''});
 
   @override
-  Widget build(BuildContext context) => Expanded(
+  Widget build(BuildContext context) => SizedBox(
+    width: 96,
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label.toUpperCase(), style: const TextStyle(color: Colors.white38, fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 0.3)),
       const SizedBox(height: 3),

@@ -45,14 +45,18 @@ class SignalEngine:
         candles: List[Candle],
         indicators: Optional[TechnicalIndicators],
         avg_volume: Optional[float] = None,
+        calibrated_weights: Optional[dict] = None,
     ) -> ComputedSignals:
         """
         Run the full signal engine and return ComputedSignals.
 
         Args:
-            candles:    List of Candle objects (ascending order).
-            indicators: Pre-calculated TechnicalIndicators (may be None).
-            avg_volume: Optional 20-period average volume for volume signal.
+            candles:             List of Candle objects (ascending order).
+            indicators:          Pre-calculated TechnicalIndicators (may be None).
+            avg_volume:          Optional 20-period average volume for volume signal.
+            calibrated_weights:  Per-user/symbol learned weights dict. When provided,
+                                 overrides the class-level static weight table.
+                                 Keys: "candle", "rsi", "macd", "ema", "bb", "vol".
         """
 
         df = self._candles_to_df(candles)
@@ -76,13 +80,23 @@ class SignalEngine:
         bb_score     = self._bb_score(ind_signals.bb_position)
         vol_score    = self._volume_score(ind_signals.volume)
 
+        # ── 4. Weight resolution (static defaults → calibrated override) ──────
+        w = calibrated_weights or {
+            "candle": self.W_CANDLE,
+            "rsi":    self.W_RSI,
+            "macd":   self.W_MACD,
+            "ema":    self.W_EMA,
+            "bb":     self.W_BB,
+            "vol":    self.W_VOL,
+        }
+
         composite = (
-            candle_score * self.W_CANDLE
-            + rsi_score  * self.W_RSI
-            + macd_score * self.W_MACD
-            + ema_score  * self.W_EMA
-            + bb_score   * self.W_BB
-            + vol_score  * self.W_VOL
+            candle_score * w.get("candle", self.W_CANDLE)
+            + rsi_score  * w.get("rsi",    self.W_RSI)
+            + macd_score * w.get("macd",   self.W_MACD)
+            + ema_score  * w.get("ema",    self.W_EMA)
+            + bb_score   * w.get("bb",     self.W_BB)
+            + vol_score  * w.get("vol",    self.W_VOL)
         )
         composite = round(float(np.clip(composite, -1.0, 1.0)), 3)
 
@@ -93,6 +107,14 @@ class SignalEngine:
             indicators=ind_signals,
             composite_score=composite,
             signal_label=signal_label,
+            component_scores={
+                "candle": round(candle_score, 3),
+                "rsi":    round(rsi_score, 3),
+                "macd":   round(macd_score, 3),
+                "ema":    round(ema_score, 3),
+                "bb":     round(bb_score, 3),
+                "vol":    round(vol_score, 3),
+            },
         )
 
     # ── Private helpers ───────────────────────────────────────────────────────
@@ -249,29 +271,29 @@ class SignalEngine:
 
     def _bb_score(self, bb_position: str) -> float:
         mapping = {
-            "BELOW_LOWER":  1.0,    # oversold, potential bounce
+            "BELOW_LOWER":  1.0,
             "LOWER":        0.5,
             "MIDDLE":       0.0,
             "UPPER":       -0.5,
-            "ABOVE_UPPER": -1.0,    # overbought
+            "ABOVE_UPPER": -1.0,
         }
         return mapping.get(bb_position, 0.0)
 
     def _volume_score(self, volume: str) -> float:
-        # Volume is directionally neutral on its own — used as confirmation multiplier
-        if volume == "ABOVE_AVERAGE":
-            return 0.3
-        if volume == "BELOW_AVERAGE":
-            return -0.1
-        return 0.0
+        mapping = {
+            "ABOVE_AVERAGE":  0.5,
+            "AVERAGE":        0.0,
+            "BELOW_AVERAGE": -0.25,
+        }
+        return mapping.get(volume, 0.0)
 
-    def _score_to_label(self, score: float) -> SignalLabel:
-        if score >= 0.5:
+    def _score_to_label(self, composite: float) -> SignalLabel:
+        if composite >= 0.5:
             return SignalLabel.STRONG_BUY
-        if score >= 0.15:
+        if composite >= 0.2:
             return SignalLabel.BUY
-        if score > -0.15:
-            return SignalLabel.NEUTRAL
-        if score > -0.5:
+        if composite <= -0.5:
+            return SignalLabel.STRONG_SELL
+        if composite <= -0.2:
             return SignalLabel.SELL
-        return SignalLabel.STRONG_SELL
+        return SignalLabel.NEUTRAL

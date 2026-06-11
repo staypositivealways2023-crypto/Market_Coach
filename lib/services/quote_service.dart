@@ -166,6 +166,7 @@ class BinanceQuoteService implements QuoteService {
   int _reconnectAttempts = 0;
   Set<String> _activeSymbols = {};
   final Map<String, Quote> _quoteCache = {};
+  bool _disposed = false;
 
   @override
   Stream<Map<String, Quote>> streamQuotes(Set<String> symbols) {
@@ -192,20 +193,28 @@ class BinanceQuoteService implements QuoteService {
       _channel = WebSocketChannel.connect(uri);
       _reconnectAttempts = 0;
 
+      // Catch DNS / TCP handshake errors surfaced on the ready future
+      // (web_socket_channel ≥ 3.x) before they become unhandled exceptions.
+      _channel!.ready.then((_) {}, onError: (Object e) {
+        if (_disposed) return;
+        _scheduleReconnect();
+      });
+
       _channel!.stream.listen(
         (message) {
+          if (_disposed) return;
           try {
             _handleMessage(message);
           } catch (e) {
             // Ignore parse errors
           }
         },
-        onError: (_) => _scheduleReconnect(),
-        onDone: () => _scheduleReconnect(),
+        onError: (_) { if (!_disposed) _scheduleReconnect(); },
+        onDone: ()  { if (!_disposed) _scheduleReconnect(); },
         cancelOnError: false,
       );
     } catch (e) {
-      _scheduleReconnect();
+      if (!_disposed) _scheduleReconnect();
     }
   }
 
@@ -240,26 +249,30 @@ class BinanceQuoteService implements QuoteService {
   }
 
   void _scheduleReconnect() {
+    if (_disposed) return;
     _reconnectTimer?.cancel();
 
     final delaySeconds = min(pow(2, _reconnectAttempts).toInt(), 30);
     _reconnectAttempts++;
 
     _reconnectTimer = Timer(Duration(seconds: delaySeconds), () {
+      if (_disposed) return;
       _disconnect();
       _connect();
     });
   }
 
   void _disconnect() {
-    _channel?.sink.close();
+    try { _channel?.sink.close(); } catch (_) {}
     _channel = null;
     _quoteCache.clear();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _disconnect();
     _controller?.close();
   }
@@ -273,15 +286,27 @@ class BinanceQuoteService implements QuoteService {
 //   Crypto  → Binance REST (free, reliable)
 //   Stocks  → Polygon → Finnhub → Alpha Vantage → yfinance
 //
+// Client-side fallback: any crypto symbol the backend misses is fetched
+// directly from Binance REST so BTC/ETH never show "Quote unavailable".
+//
 // No Firebase auth required — /api/market/quotes is a public endpoint.
 // Response: [{"symbol":"AAPL","price":175.43,"change_percent":1.24}, ...]
 // ─────────────────────────────────────────────────────────────────────────────
 class BackendQuoteService implements QuoteService {
-  static const _pollInterval = Duration(seconds: 30);
+  // Reduced from 30 s → 20 s so prices refresh faster.
+  static const _pollInterval = Duration(seconds: 20);
+
+  static const _cryptoBases = {
+    'BTC', 'ETH', 'SOL', 'BNB', 'ADA', 'XRP', 'DOGE',
+    'DOT', 'MATIC', 'AVAX', 'LINK', 'LTC', 'XLM',
+  };
 
   StreamController<Map<String, Quote>>? _controller;
   Timer? _timer;
   Set<String> _symbols = {};
+
+  static bool _isCrypto(String s) =>
+      _cryptoBases.contains(s.trim().toUpperCase());
 
   @override
   Stream<Map<String, Quote>> streamQuotes(Set<String> symbols) {
@@ -309,42 +334,117 @@ class BackendQuoteService implements QuoteService {
 
       final response = await BackendHttp.get(
         '/api/market/quotes?symbols=$symbolList',
-        timeout: const Duration(seconds: 15),
+        timeout: const Duration(seconds: 12),
       );
 
-      if (response == null || response.statusCode != 200) {
-        dev.log('[BackendQuote] HTTP ${response?.statusCode ?? 'null'}', name: 'Quotes');
-        return;
+      final quotes = <String, Quote>{};
+
+      if (response != null && response.statusCode == 200) {
+        final body = jsonDecode(response.body) as List<dynamic>;
+        for (final item in body) {
+          final symbol =
+              ((item['symbol'] as String?) ?? '').trim().toUpperCase();
+          final price = (item['price'] as num?)?.toDouble() ?? 0.0;
+          final changePct =
+              (item['change_percent'] as num?)?.toDouble() ?? 0.0;
+          if (symbol.isNotEmpty && price > 0) {
+            quotes[symbol] =
+                Quote(symbol: symbol, price: price, changePercent: changePct);
+          }
+        }
+        dev.log(
+          '[BackendQuote] ${quotes.length} quotes from backend',
+          name: 'Quotes',
+        );
+      } else {
+        dev.log('[BackendQuote] HTTP ${response?.statusCode ?? 'null'} — trying Binance fallback',
+            name: 'Quotes');
       }
 
-      final body = jsonDecode(response.body) as List<dynamic>;
-      final quotes = <String, Quote>{};
-      for (final item in body) {
-        final symbol =
-            ((item['symbol'] as String?) ?? '').trim().toUpperCase();
-        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
-        final changePct =
-            (item['change_percent'] as num?)?.toDouble() ?? 0.0;
-        if (symbol.isNotEmpty && price > 0) {
-          quotes[symbol] =
-              Quote(symbol: symbol, price: price, changePercent: changePct);
-        }
+      // ── Client-side Binance fallback for any unresolved crypto ──────────
+      final missingCrypto = _symbols
+          .where((s) => _isCrypto(s) && !quotes.containsKey(s.toUpperCase()))
+          .toList();
+      if (missingCrypto.isNotEmpty) {
+        dev.log('[BackendQuote] Binance fallback for: $missingCrypto',
+            name: 'Quotes');
+        final binanceQuotes = await _fetchBinanceDirect(missingCrypto);
+        quotes.addAll(binanceQuotes);
       }
 
       if (quotes.isNotEmpty) {
         dev.log(
-          '[BackendQuote] ${quotes.length} quotes: '
+          '[BackendQuote] emitting ${quotes.length}: '
           '${quotes.entries.map((e) => '${e.key}:\$${e.value.price.toStringAsFixed(2)}').join(', ')}',
           name: 'Quotes',
         );
         _controller?.add(quotes);
       } else {
-        dev.log('[BackendQuote] empty response for: $symbolList',
+        dev.log('[BackendQuote] no quotes resolved for: $symbolList',
             name: 'Quotes');
       }
     } catch (e) {
       dev.log('[BackendQuote] error: $e', name: 'Quotes');
-      // Non-fatal — next poll will retry
+      // Non-fatal — try Binance fallback for crypto at minimum
+      try {
+        final cryptoSymbols =
+            _symbols.where(_isCrypto).toList();
+        if (cryptoSymbols.isNotEmpty) {
+          final binanceQuotes = await _fetchBinanceDirect(cryptoSymbols);
+          if (binanceQuotes.isNotEmpty) _controller?.add(binanceQuotes);
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// Direct Binance REST call for crypto symbols — no backend required.
+  /// Returns results typically within 1–2 seconds.
+  static const _binanceMap = {
+    'BTC': 'BTCUSDT', 'ETH': 'ETHUSDT', 'SOL': 'SOLUSDT',
+    'BNB': 'BNBUSDT', 'ADA': 'ADAUSDT', 'XRP': 'XRPUSDT',
+    'DOGE': 'DOGEUSDT', 'DOT': 'DOTUSDT', 'MATIC': 'MATICUSDT',
+    'AVAX': 'AVAXUSDT', 'LINK': 'LINKUSDT', 'LTC': 'LTCUSDT',
+    'XLM': 'XLMUSDT',
+  };
+
+  Future<Map<String, Quote>> _fetchBinanceDirect(
+      List<String> symbols) async {
+    try {
+      final pairs = symbols
+          .where((s) => _binanceMap.containsKey(s.toUpperCase()))
+          .map((s) => '"${_binanceMap[s.toUpperCase()]!}"')
+          .join(',');
+      if (pairs.isEmpty) return {};
+
+      final uri = Uri.parse(
+        'https://api.binance.com/api/v3/ticker/24hr?symbols=[$pairs]',
+      );
+      final resp = await http
+          .get(uri)
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return {};
+
+      final list = jsonDecode(resp.body) as List<dynamic>;
+      final reverseMap = {
+        for (final e in _binanceMap.entries) e.value: e.key
+      };
+      final quotes = <String, Quote>{};
+      for (final t in list) {
+        final pair = t['symbol'] as String? ?? '';
+        final symbol = reverseMap[pair];
+        if (symbol == null) continue;
+        final price =
+            double.tryParse(t['lastPrice'] as String? ?? '') ?? 0.0;
+        final change =
+            double.tryParse(t['priceChangePercent'] as String? ?? '') ?? 0.0;
+        if (price > 0) {
+          quotes[symbol] =
+              Quote(symbol: symbol, price: price, changePercent: change);
+        }
+      }
+      return quotes;
+    } catch (_) {
+      return {};
     }
   }
 

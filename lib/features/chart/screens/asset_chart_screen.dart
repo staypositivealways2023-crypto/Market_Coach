@@ -18,6 +18,7 @@ import '../../../services/candle_service.dart';
 import '../../../services/quote_service.dart';
 import '../../../services/technical_analysis_service.dart';
 import '../../../services/backend_service.dart';
+import '../../../services/paper_trade_calculator.dart';
 import '../../../utils/crypto_helper.dart';
 import '../../../widgets/coaching_nudge_card.dart';
 import '../../../widgets/guest_gate.dart';
@@ -25,10 +26,8 @@ import '../../../providers/auth_provider.dart';
 import '../../lesson_engine/lessons/lesson_registry.dart';
 import '../../lesson_engine/screens/guided_lesson_screen.dart';
 import '../../../widgets/glass_card.dart';
-import '../../../widgets/macro_card.dart';
 import '../../../widgets/chart/advanced_indicator_settings.dart';
 import '../../../widgets/chart/chart_type_selector.dart';
-import '../../../widgets/educational_bottom_sheet.dart';
 import '../../../widgets/earnings_chart.dart';
 import '../../../widgets/fundamentals_card.dart';
 import '../../../providers/analysis_provider.dart';
@@ -42,7 +41,6 @@ import '../widgets/market_chart.dart';
 import '../widgets/timeframe_selector.dart';
 import '../widgets/chart_toolbar.dart';
 import '../../../widgets/crew_analysis_sheet.dart';
-import '../../../widgets/realtime/price_hero_widget.dart';
 import '../../../widgets/realtime/market_position_widget.dart';
 import '../../../widgets/realtime/money_flow_widget.dart';
 import '../../../widgets/realtime/order_book_widget.dart';
@@ -59,10 +57,10 @@ import 'package:audioplayers/audioplayers.dart';
 import '../../../models/probabilistic_data.dart';
 import '../../../widgets/probabilistic_card.dart';
 // Phase 8 — Subscription gating + usage analytics
-import '../../../providers/subscription_provider.dart';
 import '../../../providers/usage_analytics_provider.dart';
 import '../../../services/usage_analytics_service.dart';
 import '../../../widgets/subscription_gate.dart';
+import '../../../theme/app_tokens.dart';
 
 class ChartIntervalConfig {
   final String uiInterval;
@@ -287,7 +285,7 @@ class AssetChartScreen extends ConsumerStatefulWidget {
     super.key,
     required this.stock,
     this.initialShowRSI = true, // RSI visible by default
-    this.initialShowMACD = false,
+    this.initialShowMACD = true,
   });
 
   @override
@@ -344,7 +342,14 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
   bool _showBollingerBands = false;
   bool _showVWAP = false;
   SRType _srType = SRType.none;
-  SubChartType _subChartType = SubChartType.rsi;
+  bool _showTradeLevels = false;
+  // Trade-zone drawing
+  TradeDrawingMode _drawingMode = TradeDrawingMode.none;
+  final List<TradeZone> _tradeZones = [];
+  TradeZone? _ticketDraftZone;
+  // Indicator control panel is collapsed by default — toggled by the
+  // "Indicators" button in the chart toolbar.
+  bool _showIndicatorPanel = false;
 
   // Backend data
   MarketRange? _marketRange;
@@ -353,9 +358,6 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
   // Signal Engine
   SignalAnalysis? _signalAnalysis;
   bool _signalLoading = true;
-
-  // Macro overview (Phase A)
-  MacroOverview? _macroOverview;
 
   // AI Analysis
   bool _analysisRequested = false;
@@ -485,18 +487,14 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
     if (kDebugMode) {
       debugPrint('[ChartLifecycle] initState symbol=${widget.stock.ticker}');
     }
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
     _showRSI = widget.initialShowRSI;
     _showMACD = widget.initialShowMACD;
-    // Keep subChartType in sync with initial show flags
-    if (_showRSI) _subChartType = SubChartType.rsi;
-    if (_showMACD) _subChartType = SubChartType.macd;
     _loadData();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _fetchSignalAnalysis();
         _checkPortfolio();
-        _fetchMacroOverview();
         _fetchProbabilistic();
       }
     });
@@ -624,11 +622,6 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
         }
       }
     } catch (_) {}
-  }
-
-  Future<void> _fetchMacroOverview() async {
-    final data = await _backendService.getMacroOverview();
-    if (mounted && data != null) setState(() => _macroOverview = data);
   }
 
   Future<void> _checkPortfolio() async {
@@ -793,6 +786,10 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
             if (!priceChanged && !changePctChanged) return;
           }
           setState(() => _liveQuote = next);
+          // Auto-close any open LONG/SHORT paper trades that hit TP or SL.
+          ref
+              .read(paperTradingServiceProvider)
+              ?.checkAndCloseTrades(widget.stock.ticker, next.price);
         }, onError: (e) => debugPrint('Quote stream error: $e'));
   }
 
@@ -876,7 +873,23 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
         interval: p.backendInterval,
         limit: p.fetchLimit,
       );
-      if (raw.isNotEmpty) all = raw.map((r) => Candle.fromMap(r)).toList();
+      if (raw.isNotEmpty) {
+        all = raw.map((r) => Candle.fromMap(r)).toList();
+      } else {
+        // Backend unavailable — fall back to Yahoo Finance directly.
+        if (kDebugMode) {
+          debugPrint(
+            '[CandleFetch] symbol=${widget.stock.ticker} backend returned 0, '
+            'trying Yahoo Finance fallback interval=${p.backendInterval} range=${p.yahooRange}',
+          );
+        }
+        all = await YahooFinanceCandleService().fetchCandles(
+          widget.stock.ticker,
+          interval: p.backendInterval,
+          range: p.yahooRange,
+        );
+        source = 'yahoo_fallback';
+      }
     } catch (e) {
       if (kDebugMode) {
         debugPrint(
@@ -1161,7 +1174,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
     // ── AI trade-plan levels from RiskAgent ──────────────────────────────────
     final tradeLevels = <TradeLevel>[];
     final pred = _signalAnalysis?.prediction;
-    if (pred != null) {
+    if (pred != null && _showTradeLevels) {
       final crowded =
           _chartController.viewportWidth > 70 ||
           _timeframe == '1m' ||
@@ -1209,6 +1222,26 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
       }
     }
 
+    final activePaperZones = ref
+        .watch(activeTradesForSymbolProvider(widget.stock.ticker))
+        .valueOrNull
+        ?.map(
+          (trade) => TradeZone(
+            id: 'paper_${trade.id}',
+            type: trade.isLong ? TradeType.long : TradeType.short,
+            entryPrice: trade.entryPrice,
+            targetPrice: trade.takeProfit,
+            stopPrice: trade.stopLoss,
+          ),
+        )
+        .toList(growable: false) ??
+        const <TradeZone>[];
+    final tradeZones = <TradeZone>[
+      ..._tradeZones,
+      ...activePaperZones,
+      if (_ticketDraftZone != null) _ticketDraftZone!,
+    ];
+
     return OverlayData(
       maLines: maLines,
       bollinger: bollinger,
@@ -1218,6 +1251,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
       currentPriceLine: currentPriceLine,
       signalMarkers: _computeSignalMarkers(rsiValues, macdLine, signalLine),
       tradeLevels: tradeLevels,
+      tradeZones: List.unmodifiable(tradeZones),
     );
   }
 
@@ -1330,93 +1364,6 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
       'EVENING_STAR': 'Three-candle bearish reversal at the top of an uptrend.',
     };
     return map[type] ?? 'Pattern detected based on price action analysis.';
-  }
-
-  void _showIndicatorSettings() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF111925),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 8),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 8),
-            AdvancedIndicatorSettings(
-              movingAverageType: _maType,
-              showBollingerBands: _showBollingerBands,
-              supportResistanceType: _srType,
-              subChartType: _subChartType,
-              onMATypeChanged: (v) {
-                setState(() => _maType = v);
-                Navigator.pop(ctx);
-              },
-              onBollingerBandsChanged: (v) {
-                setState(() => _showBollingerBands = v);
-              },
-              onSRTypeChanged: (v) {
-                setState(() => _srType = v);
-                Navigator.pop(ctx);
-              },
-              onSubChartChanged: (v) {
-                setState(() {
-                  _subChartType = v;
-                  _showRSI = v == SubChartType.rsi;
-                  _showMACD = v == SubChartType.macd;
-                });
-                Navigator.pop(ctx);
-              },
-            ),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.help_outline, size: 18),
-                      label: const Text('Moving Averages'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        EducationalBottomSheet.show(
-                          context,
-                          EducationalContent.movingAverages,
-                        );
-                      },
-                    ),
-                  ),
-                  Expanded(
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.help_outline, size: 18),
-                      label: const Text('Support/Resistance'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        EducationalBottomSheet.show(
-                          context,
-                          EducationalContent.supportResistance,
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-        ),
-      ),
-    );
   }
 
   void _showAddToPortfolioSheet() {
@@ -1553,6 +1500,13 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
     );
   }
 
+  /// Opens the paper trade LONG / SHORT bottom sheet.
+  ///
+  /// [startAsBuy] = true  → pre-selects LONG direction
+  /// [startAsBuy] = false → pre-selects SHORT direction
+  ///
+  /// TODO: chart-tap entry price — tap on the chart to set entry price
+  /// once the existing chart widget exposes a tap callback.
   void _showPaperTradeSheet({bool startAsBuy = true}) {
     final service = ref.read(paperTradingServiceProvider);
     if (service == null) {
@@ -1562,20 +1516,69 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
       return;
     }
 
-    final currentPrice = _liveQuote?.price ?? widget.stock.price;
-    bool isBuy = startAsBuy;
-    bool byDollars = true;
-    final inputCtrl = TextEditingController();
+    final livePrice = _liveQuote?.price ?? widget.stock.price;
+
+    // Direction: true = LONG, false = SHORT
+    bool isLong = startAsBuy;
     bool saving = false;
     String? error;
 
-    double parsedShares(String text) {
-      final v = double.tryParse(text.trim()) ?? 0;
-      if (byDollars) return currentPrice > 0 ? v / currentPrice : 0;
-      return v;
+    // Controllers — entry pre-filled with current live price
+    final entryCtrl =
+        TextEditingController(text: livePrice.toStringAsFixed(2));
+    final tpCtrl = TextEditingController(
+      text: (livePrice * (isLong ? 1.02 : 0.98)).toStringAsFixed(2),
+    );
+    final slCtrl = TextEditingController(
+      text: (livePrice * (isLong ? 0.99 : 1.01)).toStringAsFixed(2),
+    );
+    // Quantity — by dollars or by shares
+    bool byDollars = true;
+    final qtyCtrl = TextEditingController();
+    // TP/SL input mode — false = absolute $, true = % from entry
+    bool tpSlByPct = false;
+    final tpPctCtrl = TextEditingController();
+    final slPctCtrl = TextEditingController();
+    bool plotOnChart = true;
+
+    void setDefaultLevels() {
+      final entry = double.tryParse(entryCtrl.text.trim()) ?? livePrice;
+      if (entry <= 0) return;
+      tpCtrl.text = (entry * (isLong ? 1.02 : 0.98)).toStringAsFixed(2);
+      slCtrl.text = (entry * (isLong ? 0.99 : 1.01)).toStringAsFixed(2);
     }
 
-    showModalBottomSheet(
+    void updateTicketDraft() {
+      if (!mounted) return;
+      final entry = double.tryParse(entryCtrl.text.trim()) ?? 0;
+      final tpP = double.tryParse(tpPctCtrl.text.trim()) ?? 0;
+      final slP = double.tryParse(slPctCtrl.text.trim()) ?? 0;
+      final tp = tpSlByPct
+          ? (entry > 0 && tpP > 0
+              ? entry * (isLong ? (1 + tpP / 100) : (1 - tpP / 100))
+              : 0.0)
+          : (double.tryParse(tpCtrl.text.trim()) ?? 0);
+      final sl = tpSlByPct
+          ? (entry > 0 && slP > 0
+              ? entry * (isLong ? (1 - slP / 100) : (1 + slP / 100))
+              : 0.0)
+          : (double.tryParse(slCtrl.text.trim()) ?? 0);
+      setState(() {
+        _ticketDraftZone = plotOnChart && entry > 0 && tp > 0 && sl > 0
+            ? TradeZone(
+                id: '__ticket__',
+                type: isLong ? TradeType.long : TradeType.short,
+                entryPrice: entry,
+                targetPrice: tp,
+                stopPrice: sl,
+              )
+            : null;
+      });
+    }
+
+    updateTicketDraft();
+
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF0D1520),
@@ -1584,34 +1587,66 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
-          void setInput(String v) {
-            inputCtrl.text = v;
-            setSheet(() => error = null);
-          }
+          // ── Derived values ──────────────────────────────────────────────────
+          final entry = double.tryParse(entryCtrl.text.trim()) ?? 0;
+          final tpPct = double.tryParse(tpPctCtrl.text.trim()) ?? 0;
+          final slPct = double.tryParse(slPctCtrl.text.trim()) ?? 0;
+          final tp = tpSlByPct
+              ? (entry > 0 && tpPct > 0
+                  ? entry * (isLong ? (1 + tpPct / 100) : (1 - tpPct / 100))
+                  : 0.0)
+              : (double.tryParse(tpCtrl.text.trim()) ?? 0);
+          final sl = tpSlByPct
+              ? (entry > 0 && slPct > 0
+                  ? entry * (isLong ? (1 - slPct / 100) : (1 + slPct / 100))
+                  : 0.0)
+              : (double.tryParse(slCtrl.text.trim()) ?? 0);
+          final rawQty = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+          final shares = byDollars ? (entry > 0 ? rawQty / entry : 0.0) : rawQty;
+          final dollarValue = byDollars ? rawQty : rawQty * entry;
 
-          return FutureBuilder<List<dynamic>>(
-            future: Future.wait([
-              service.streamAccount().first,
-              service.getHolding(widget.stock.ticker),
-            ]),
+          final estimate = PaperTradeCalculator.estimate(
+            isLong: isLong,
+            entryPrice: entry,
+            currentPrice: entry,
+            takeProfit: tp,
+            stopLoss: sl,
+            quantity: shares,
+          );
+          final potentialProfit = estimate.isValid ? estimate.maxReward : null;
+          final potentialLoss = estimate.isValid ? estimate.maxRisk : null;
+          final rrRatio = estimate.isValid ? estimate.riskReward : null;
+          final validationMessage = entry <= 0
+              ? 'Enter a valid entry price.'
+              : shares <= 0
+                  ? 'Enter a position size.'
+                  : tp <= 0
+                      ? 'Enter a take profit price.'
+                      : sl <= 0
+                          ? 'Enter a stop loss price.'
+                          : isLong && tp <= entry
+                              ? 'Take profit must be above entry'
+                              : isLong && sl >= entry
+                                  ? 'Stop loss must be below entry'
+                                  : !isLong && tp >= entry
+                                      ? 'Take profit must be below entry'
+                                      : !isLong && sl <= entry
+                                          ? 'Stop loss must be above entry'
+                                          : !estimate.isValid
+                                              ? 'Risk/reward cannot be calculated.'
+                                              : null;
+          final setupCanOpen = !saving && validationMessage == null;
+
+          final accent =
+              isLong ? const Color(0xFF12A28C) : Colors.redAccent;
+
+          return FutureBuilder<PaperAccount?>(
+            future: service.streamAccount().first,
             builder: (ctx, snap) {
-              final account = snap.data?[0] as PaperAccount?;
-              final holding = snap.data?[1] as PaperHolding?;
-
-              final rawVal = double.tryParse(inputCtrl.text.trim()) ?? 0;
-              final sharesEntered = byDollars
-                  ? (currentPrice > 0 ? rawVal / currentPrice : 0)
-                  : rawVal;
-              final dollarValue = byDollars ? rawVal : rawVal * currentPrice;
-
-              double? grossPnl, taxEst, afterTaxEst;
-              if (!isBuy && holding != null && sharesEntered > 0) {
-                grossPnl = (currentPrice - holding.avgCost) * sharesEntered;
-                taxEst = grossPnl > 0 ? grossPnl * holding.taxRate : 0;
-                afterTaxEst = grossPnl - taxEst;
-              }
-
-              final accent = isBuy ? const Color(0xFF12A28C) : Colors.redAccent;
+              final account = snap.data;
+              final canOpen = setupCanOpen &&
+                  account != null &&
+                  estimate.notional + estimate.entryFee <= account.cashBalance;
 
               return Padding(
                 padding: EdgeInsets.fromLTRB(
@@ -1620,156 +1655,359 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                   20,
                   MediaQuery.of(ctx).viewInsets.bottom + 32,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 36,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white24,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              widget.stock.ticker,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            Row(
-                              children: [
-                                Text(
-                                  '\$${currentPrice.toStringAsFixed(2)}',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                const Icon(
-                                  Icons.circle,
-                                  size: 7,
-                                  color: Colors.greenAccent,
-                                ),
-                                const SizedBox(width: 3),
-                                const Text(
-                                  'LIVE',
-                                  style: TextStyle(
-                                    color: Colors.greenAccent,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                        const Spacer(),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // ── Drag handle ─────────────────────────────────────
+                      Center(
+                        child: Container(
+                          width: 36, height: 4,
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.07),
-                            borderRadius: BorderRadius.circular(8),
+                            color: Colors.white24,
+                            borderRadius: BorderRadius.circular(2),
                           ),
-                          child: const Text(
-                            'PAPER',
-                            style: TextStyle(
-                              color: Colors.white38,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (account == null) ...[
-                      const SizedBox(height: 24),
-                      const Text(
-                        'Activate Paper Trading first.\nGo to Portfolio → Paper Trading tab.',
-                        style: TextStyle(
-                          color: Colors.white54,
-                          fontSize: 14,
-                          height: 1.5,
                         ),
                       ),
-                    ] else ...[
                       const SizedBox(height: 16),
-                      Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(12),
+
+                      // ── Header: symbol + price ─────────────────────────
+                      Row(
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(widget.stock.ticker,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w800,
+                                  )),
+                              Row(children: [
+                                Text('\$${livePrice.toStringAsFixed(2)}',
+                                    style: const TextStyle(
+                                        color: Colors.white70, fontSize: 14,
+                                        fontWeight: FontWeight.w600)),
+                                const SizedBox(width: 6),
+                                const Icon(Icons.circle,
+                                    size: 7, color: Colors.greenAccent),
+                                const SizedBox(width: 3),
+                                const Text('LIVE',
+                                    style: TextStyle(
+                                        color: Colors.greenAccent,
+                                        fontSize: 10, fontWeight: FontWeight.w700)),
+                              ]),
+                            ],
+                          ),
+                          const Spacer(),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.07),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Text('PAPER',
+                                style: TextStyle(
+                                    color: Colors.white38,
+                                    fontSize: 10, fontWeight: FontWeight.w800)),
+                          ),
+                        ],
+                      ),
+
+                      if (account == null) ...[
+                        const SizedBox(height: 24),
+                        const Text(
+                          'Activate Paper Trading first.\nGo to Trade → Paper Trade tab.',
+                          style: TextStyle(
+                              color: Colors.white54, fontSize: 14, height: 1.5),
                         ),
-                        child: Row(
-                          children: [
+                      ] else ...[
+                        const SizedBox(height: 16),
+
+                        // ── Direction: LONG / SHORT ─────────────────────
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(children: [
                             _TradeTab(
-                              'BUY',
-                              isBuy,
+                              'LONG',
+                              isLong,
                               const Color(0xFF12A28C),
                               () => setSheet(() {
-                                isBuy = true;
+                                isLong = true;
+                                setDefaultLevels();
+                                updateTicketDraft();
                                 error = null;
-                                inputCtrl.clear();
                               }),
                             ),
                             _TradeTab(
-                              'SELL',
-                              !isBuy,
+                              'SHORT',
+                              !isLong,
                               Colors.redAccent,
                               () => setSheet(() {
-                                isBuy = false;
+                                isLong = false;
+                                setDefaultLevels();
+                                updateTicketDraft();
                                 error = null;
-                                inputCtrl.clear();
                               }),
                             ),
-                          ],
+                          ]),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      if (isBuy)
+
+                        // ── Direction subtitle ──────────────────────────
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Text(
+                            isLong
+                                ? 'LONG — I think price will go up'
+                                : 'SHORT — I think price will go down',
+                            style: TextStyle(
+                                color: accent.withValues(alpha: 0.8),
+                                fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+
+                        // ── Cash available ──────────────────────────────
                         _ContextBar(
                           label: 'Cash available',
                           value: '\$${account.cashBalance.toStringAsFixed(2)}',
-                          sub:
-                              'Max ${(account.cashBalance / currentPrice).toStringAsFixed(4)} shares',
-                        )
-                      else if (holding != null)
-                        _ContextBar(
-                          label: 'Your position',
-                          value: '${holding.shares.toStringAsFixed(4)} shares',
-                          sub:
-                              'Avg \$${holding.avgCost.toStringAsFixed(2)} · ${holding.holdingDays ?? 0}d held',
-                        )
-                      else
-                        const _ContextBar(
-                          label: 'Position',
-                          value: 'None',
-                          sub: 'You have no shares to sell',
+                          sub: isLong
+                              ? 'Max ${(account.cashBalance / (entry > 0 ? entry : 1)).toStringAsFixed(4)} shares'
+                              : 'Margin reserve = entry × qty',
                         ),
-                      const SizedBox(height: 14),
-                      Row(
-                        children: [
+                        const SizedBox(height: 14),
+
+                        // ── Entry Price ─────────────────────────────────
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          value: plotOnChart,
+                          activeColor: accent,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: const Text(
+                            'Plot on chart',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: const Text(
+                            'Entry, TP, SL, risk and reward zones',
+                            style: TextStyle(color: Colors.white38, fontSize: 11),
+                          ),
+                          onChanged: (value) {
+                            setSheet(() {
+                              plotOnChart = value ?? true;
+                              updateTicketDraft();
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        _SheetLabel('Entry Price'),
+                        const SizedBox(height: 4),
+                        _PriceField(
+                          controller: entryCtrl,
+                          accent: accent,
+                          hint: '0.00',
+                          onChange: () {
+                            updateTicketDraft();
+                            setSheet(() => error = null);
+                          },
+                        ),
+                        const SizedBox(height: 10),
+
+                        // ── TP / SL mode toggle ─────────────────────────
+                        Row(children: [
+                          _SheetLabel('Take Profit / Stop Loss'),
+                          const Spacer(),
+                          _ModeChip(
+                            '\$ Price',
+                            !tpSlByPct,
+                            () => setSheet(() {
+                              tpSlByPct = false;
+                              updateTicketDraft();
+                              error = null;
+                            }),
+                          ),
+                          const SizedBox(width: 6),
+                          _ModeChip(
+                            '% Move',
+                            tpSlByPct,
+                            () => setSheet(() {
+                              tpSlByPct = true;
+                              updateTicketDraft();
+                              error = null;
+                            }),
+                          ),
+                        ]),
+                        const SizedBox(height: 8),
+
+                        // ── TP / SL inputs ──────────────────────────────
+                        if (tpSlByPct) ...[
+                          // % mode
+                          Row(children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'TP +% (${isLong ? 'profit ↑' : 'profit ↓'})',
+                                    style: const TextStyle(
+                                        color: Color(0xFF12A28C),
+                                        fontSize: 11, fontWeight: FontWeight.w600),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _PriceField(
+                                    controller: tpPctCtrl,
+                                    accent: const Color(0xFF12A28C),
+                                    hint: 'e.g. 5',
+                                    suffix: '%',
+                                    onChange: () {
+                                      updateTicketDraft();
+                                      setSheet(() => error = null);
+                                    },
+                                  ),
+                                  if (tp > 0 && entry > 0)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        '→ \$${tp.toStringAsFixed(2)}',
+                                        style: const TextStyle(
+                                            color: Color(0xFF12A28C),
+                                            fontSize: 11),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'SL -% (${isLong ? 'risk ↓' : 'risk ↑'})',
+                                    style: const TextStyle(
+                                        color: Colors.redAccent,
+                                        fontSize: 11, fontWeight: FontWeight.w600),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _PriceField(
+                                    controller: slPctCtrl,
+                                    accent: Colors.redAccent,
+                                    hint: 'e.g. 2',
+                                    suffix: '%',
+                                    onChange: () {
+                                      updateTicketDraft();
+                                      setSheet(() => error = null);
+                                    },
+                                  ),
+                                  if (sl > 0 && entry > 0)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        '→ \$${sl.toStringAsFixed(2)}',
+                                        style: const TextStyle(
+                                            color: Colors.redAccent,
+                                            fontSize: 11),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ]),
+                          // Quick % presets
+                          const SizedBox(height: 8),
+                          Row(children: [
+                            const Text('TP:', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                            const SizedBox(width: 6),
+                            for (final p in [1, 2, 3, 5, 10]) ...[
+                              _QuickBtn(
+                                '$p%',
+                                () {
+                                  tpPctCtrl.text = '$p';
+                                  updateTicketDraft();
+                                  setSheet(() => error = null);
+                                },
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                          ]),
+                          const SizedBox(height: 4),
+                          Row(children: [
+                            const Text('SL:', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                            const SizedBox(width: 6),
+                            for (final p in [1, 2, 3, 5, 10]) ...[
+                              _QuickBtn(
+                                '$p%',
+                                () {
+                                  slPctCtrl.text = '$p';
+                                  updateTicketDraft();
+                                  setSheet(() => error = null);
+                                },
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                          ]),
+                        ] else ...[
+                          // $ price mode
+                          Row(children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _SheetLabel(
+                                      'Take Profit (${isLong ? 'above entry' : 'below entry'})'),
+                                  const SizedBox(height: 4),
+                                  _PriceField(
+                                    controller: tpCtrl,
+                                    accent: const Color(0xFF12A28C),
+                                    hint: '0.00',
+                                    onChange: () {
+                                      updateTicketDraft();
+                                      setSheet(() => error = null);
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _SheetLabel(
+                                      'Stop Loss (${isLong ? 'below entry' : 'above entry'})'),
+                                  const SizedBox(height: 4),
+                                  _PriceField(
+                                    controller: slCtrl,
+                                    accent: Colors.redAccent,
+                                    hint: '0.00',
+                                    onChange: () {
+                                      updateTicketDraft();
+                                      setSheet(() => error = null);
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ]),
+                        ],
+                        const SizedBox(height: 10),
+
+                        // ── Position size ───────────────────────────────
+                        Row(children: [
                           _ModeChip(
                             'By \$',
                             byDollars,
                             () => setSheet(() {
                               byDollars = true;
-                              inputCtrl.clear();
+                              qtyCtrl.clear();
                               error = null;
                             }),
                           ),
@@ -1779,287 +2017,341 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                             !byDollars,
                             () => setSheet(() {
                               byDollars = false;
-                              inputCtrl.clear();
+                              qtyCtrl.clear();
                               error = null;
                             }),
                           ),
                           const Spacer(),
-                          if (!byDollars && rawVal > 0)
+                          if (rawQty > 0 && entry > 0)
                             Text(
-                              '≈ \$${dollarValue.toStringAsFixed(2)}',
+                              byDollars
+                                  ? '≈ ${shares.toStringAsFixed(4)} shares'
+                                  : '≈ \$${dollarValue.toStringAsFixed(2)}',
                               style: const TextStyle(
-                                color: Colors.white38,
-                                fontSize: 12,
-                              ),
+                                  color: Colors.white38, fontSize: 12),
                             ),
-                          if (byDollars && rawVal > 0)
-                            Text(
-                              '≈ ${sharesEntered.toStringAsFixed(4)} shares',
-                              style: const TextStyle(
-                                color: Colors.white38,
-                                fontSize: 12,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: inputCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        autofocus: true,
-                        onChanged: (_) => setSheet(() => error = null),
-                        decoration: InputDecoration(
-                          prefixText: byDollars ? '\$ ' : '',
-                          prefixStyle: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 20,
-                          ),
-                          suffixText: byDollars ? '' : ' shares',
-                          suffixStyle: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 14,
-                          ),
-                          hintText: byDollars ? '0.00' : '0.0000',
-                          hintStyle: const TextStyle(
-                            color: Colors.white24,
-                            fontSize: 20,
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(
-                              color: accent.withValues(alpha: 0.3),
-                            ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: accent, width: 2),
-                          ),
-                          filled: true,
-                          fillColor: Colors.white.withValues(alpha: 0.05),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      if (isBuy)
-                        Row(
-                          children: [
-                            for (final amt in [100, 500, 1000, 5000]) ...[
-                              _QuickBtn(
-                                '\$$amt',
-                                () => setInput(
-                                  byDollars
-                                      ? '$amt'
-                                      : (amt / currentPrice).toStringAsFixed(4),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            _QuickBtn('Max', () {
-                              final max = account.cashBalance;
-                              setInput(
-                                byDollars
-                                    ? max.toStringAsFixed(2)
-                                    : (max / currentPrice).toStringAsFixed(4),
-                              );
-                            }),
-                          ],
-                        )
-                      else if (holding != null)
-                        Row(
-                          children: [
-                            for (final pct in [25, 50, 75]) ...[
-                              _QuickBtn('$pct%', () {
-                                final s = holding.shares * pct / 100;
-                                setInput(
-                                  byDollars
-                                      ? (s * currentPrice).toStringAsFixed(2)
-                                      : s.toStringAsFixed(4),
-                                );
-                              }),
-                              const SizedBox(width: 6),
-                            ],
-                            _QuickBtn(
-                              'All',
-                              () => setInput(
-                                byDollars
-                                    ? (holding.shares * currentPrice)
-                                          .toStringAsFixed(2)
-                                    : holding.shares.toStringAsFixed(4),
-                              ),
-                            ),
-                          ],
-                        ),
-                      if (!isBuy && sharesEntered > 0 && holding != null) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.04),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.white12),
-                          ),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  const Icon(
-                                    Icons.receipt_long,
-                                    size: 13,
-                                    color: Colors.white38,
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    '${holding.isShortTerm ? 'Short' : 'Long'}-term gains · ${(holding.taxRate * 100).toStringAsFixed(0)}% tax',
-                                    style: const TextStyle(
-                                      color: Colors.white38,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              _SheetTaxRow(
-                                'Gross P&L',
-                                '${(grossPnl ?? 0) >= 0 ? '+' : ''}\$${(grossPnl ?? 0).toStringAsFixed(2)}',
-                                (grossPnl ?? 0) >= 0
-                                    ? const Color(0xFF12A28C)
-                                    : Colors.redAccent,
-                              ),
-                              const SizedBox(height: 4),
-                              _SheetTaxRow(
-                                'Tax',
-                                '-\$${(taxEst ?? 0).toStringAsFixed(2)}',
-                                Colors.orange,
-                              ),
-                              const Divider(height: 10, color: Colors.white12),
-                              _SheetTaxRow(
-                                'After-Tax',
-                                '${(afterTaxEst ?? 0) >= 0 ? '+' : ''}\$${(afterTaxEst ?? 0).toStringAsFixed(2)}',
-                                (afterTaxEst ?? 0) >= 0
-                                    ? const Color(0xFF12A28C)
-                                    : Colors.redAccent,
-                                bold: true,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      if (error != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          error!,
+                        ]),
+                        const SizedBox(height: 6),
+                        _SheetLabel('Position Size'),
+                        const SizedBox(height: 4),
+                        TextField(
+                          controller: qtyCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
                           style: const TextStyle(
-                            color: Colors.redAccent,
-                            fontSize: 12,
+                              color: Colors.white, fontSize: 18,
+                              fontWeight: FontWeight.w600),
+                          onChanged: (_) {
+                            updateTicketDraft();
+                            setSheet(() => error = null);
+                          },
+                          decoration: InputDecoration(
+                            prefixText: byDollars ? '\$ ' : '',
+                            prefixStyle: const TextStyle(
+                                color: Colors.white54, fontSize: 18),
+                            suffixText: byDollars ? '' : ' shares',
+                            suffixStyle: const TextStyle(
+                                color: Colors.white38, fontSize: 13),
+                            hintText: '0.00',
+                            hintStyle: const TextStyle(
+                                color: Colors.white24, fontSize: 18),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(
+                                  color: accent.withValues(alpha: 0.3)),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide:
+                                  BorderSide(color: accent, width: 2),
+                            ),
+                            filled: true,
+                            fillColor: Colors.white.withValues(alpha: 0.05),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 14),
+                          ),
+                        ),
+
+                        // ── Quick-fill buttons ──────────────────────────
+                        const SizedBox(height: 8),
+                        Row(children: [
+                          for (final amt in [100, 500, 1000, 5000]) ...[
+                            _QuickBtn(
+                              '\$$amt',
+                              () {
+                                qtyCtrl.text = byDollars
+                                    ? '$amt'
+                                    : (entry > 0
+                                        ? (amt / entry).toStringAsFixed(4)
+                                        : '');
+                                updateTicketDraft();
+                                setSheet(() => error = null);
+                              },
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          _QuickBtn('Max', () {
+                            final max = account.cashBalance;
+                            qtyCtrl.text = byDollars
+                                ? max.toStringAsFixed(2)
+                                : (entry > 0
+                                    ? (max / entry).toStringAsFixed(4)
+                                    : '');
+                            updateTicketDraft();
+                            setSheet(() => error = null);
+                          }),
+                        ]),
+
+                        // ── Preview panel ───────────────────────────────
+                        if (potentialProfit != null &&
+                            potentialLoss != null) ...[
+                          const SizedBox(height: 14),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.04),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.white12),
+                            ),
+                            child: Column(
+                              children: [
+                                _SheetTaxRow(
+                                  'Potential Profit (at TP)',
+                                  '+\$${potentialProfit.toStringAsFixed(2)}',
+                                  const Color(0xFF12A28C),
+                                ),
+                                const SizedBox(height: 4),
+                                _SheetTaxRow(
+                                  'Potential Loss (at SL)',
+                                  '-\$${potentialLoss.toStringAsFixed(2)}',
+                                  Colors.redAccent,
+                                ),
+                                const Divider(height: 10, color: Colors.white12),
+                                _SheetTaxRow(
+                                  'Risk / Reward',
+                                  rrRatio != null
+                                      ? '1 : ${rrRatio.toStringAsFixed(2)}'
+                                      : '—',
+                                  rrRatio != null && rrRatio >= 1
+                                      ? const Color(0xFF12A28C)
+                                      : Colors.orange,
+                                  bold: true,
+                                ),
+                                const SizedBox(height: 4),
+                                _SheetTaxRow(
+                                  'Commission (0.3%)',
+                                  '≈ -\$${((entry > 0 ? shares * entry : 0) * 0.003).toStringAsFixed(2)}',
+                                  Colors.orange,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+
+                        // ── Error message ───────────────────────────────
+                        if (error != null) ...[
+                          const SizedBox(height: 8),
+                          Text(error!,
+                              style: const TextStyle(
+                                  color: Colors.redAccent, fontSize: 12)),
+                        ] else if (validationMessage != null) ...[
+                          const SizedBox(height: 8),
+                          Text(validationMessage,
+                              style: const TextStyle(
+                                  color: Colors.redAccent, fontSize: 12)),
+                        ] else if (!canOpen) ...[
+                          const SizedBox(height: 8),
+                          const Text('Insufficient simulated cash for notional plus entry fee.',
+                              style: TextStyle(
+                                  color: Colors.redAccent, fontSize: 12)),
+                        ],
+
+                        // ── Confirm button ──────────────────────────────
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              backgroundColor: accent,
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              elevation: 0,
+                            ),
+                            onPressed: !canOpen
+                                ? null
+                                : () async {
+                                    // ── Validate ────────────────────────
+                                    final entryVal = double.tryParse(
+                                            entryCtrl.text.trim()) ??
+                                        0;
+                                    final double tpVal;
+                                    final double slVal;
+                                    if (tpSlByPct) {
+                                      final tpP = double.tryParse(
+                                              tpPctCtrl.text.trim()) ??
+                                          0;
+                                      final slP = double.tryParse(
+                                              slPctCtrl.text.trim()) ??
+                                          0;
+                                      tpVal = entryVal > 0 && tpP > 0
+                                          ? entryVal *
+                                              (isLong
+                                                  ? (1 + tpP / 100)
+                                                  : (1 - tpP / 100))
+                                          : 0;
+                                      slVal = entryVal > 0 && slP > 0
+                                          ? entryVal *
+                                              (isLong
+                                                  ? (1 - slP / 100)
+                                                  : (1 + slP / 100))
+                                          : 0;
+                                    } else {
+                                      tpVal = double.tryParse(
+                                              tpCtrl.text.trim()) ??
+                                          0;
+                                      slVal = double.tryParse(
+                                              slCtrl.text.trim()) ??
+                                          0;
+                                    }
+                                    final sharesVal = byDollars
+                                        ? (entryVal > 0
+                                            ? (double.tryParse(qtyCtrl.text.trim()) ??
+                                                    0) /
+                                                entryVal
+                                            : 0.0)
+                                        : (double.tryParse(
+                                                qtyCtrl.text.trim()) ??
+                                            0);
+
+                                    if (entryVal <= 0) {
+                                      setSheet(
+                                          () => error = 'Enter a valid entry price.');
+                                      return;
+                                    }
+                                    if (sharesVal <= 0) {
+                                      setSheet(() =>
+                                          error = 'Enter a position size.');
+                                      return;
+                                    }
+                                    if (tpVal <= 0) {
+                                      setSheet(() =>
+                                          error = 'Enter a take profit price.');
+                                      return;
+                                    }
+                                    if (slVal <= 0) {
+                                      setSheet(() =>
+                                          error = 'Enter a stop loss price.');
+                                      return;
+                                    }
+                                    if (isLong) {
+                                      if (tpVal <= entryVal) {
+                                        setSheet(() => error =
+                                            'Take profit must be above entry');
+                                        return;
+                                      }
+                                      if (slVal >= entryVal) {
+                                        setSheet(() => error =
+                                            'Stop loss must be below entry');
+                                        return;
+                                      }
+                                    } else {
+                                      if (tpVal >= entryVal) {
+                                        setSheet(() => error =
+                                            'Take profit must be below entry');
+                                        return;
+                                      }
+                                      if (slVal <= entryVal) {
+                                        setSheet(() => error =
+                                            'Stop loss must be above entry');
+                                        return;
+                                      }
+                                    }
+                                    final required = entryVal * sharesVal +
+                                        PaperTradeCalculator.fee(entryVal * sharesVal);
+                                    if (account.cashBalance < required) {
+                                      setSheet(() => error =
+                                          'Insufficient funds. Need \$${required.toStringAsFixed(2)}, '
+                                          'have \$${account.cashBalance.toStringAsFixed(2)}.');
+                                      return;
+                                    }
+
+                                    setSheet(() {
+                                      saving = true;
+                                      error = null;
+                                    });
+
+                                    final svc = ref.read(
+                                        paperTradingServiceProvider)!;
+                                    final err =
+                                        await svc.openDirectionalTrade(
+                                      symbol: widget.stock.ticker,
+                                      name: widget.stock.name,
+                                      direction: isLong ? 'LONG' : 'SHORT',
+                                      entryPrice: entryVal,
+                                      takeProfit: tpVal,
+                                      stopLoss: slVal,
+                                      quantity: sharesVal,
+                                      assetType: isCryptoSymbol(widget.stock.ticker)
+                                          ? 'crypto'
+                                          : 'stock',
+                                    );
+
+                                    if (err != null) {
+                                      setSheet(() {
+                                        saving = false;
+                                        error = err;
+                                      });
+                                    } else {
+                                      if (ctx.mounted) Navigator.pop(ctx);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '${isLong ? 'LONG' : 'SHORT'} paper trade opened: '
+                                              '${sharesVal.toStringAsFixed(4)} ${widget.stock.ticker} '
+                                              '@ \$${entryVal.toStringAsFixed(2)}',
+                                            ),
+                                            backgroundColor: accent,
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                            child: saving
+                                ? const SizedBox(
+                                    height: 22, width: 22,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: Colors.white))
+                                : Text(
+                                    isLong
+                                        ? 'Open Long Paper Trade'
+                                        : 'Open Short Paper Trade',
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 16)),
                           ),
                         ),
                       ],
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            backgroundColor: accent,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            elevation: 0,
-                          ),
-                          onPressed: saving
-                              ? null
-                              : () async {
-                                  final shares = parsedShares(inputCtrl.text);
-                                  if (shares <= 0) {
-                                    setSheet(
-                                      () => error =
-                                          'Enter an amount to ${isBuy ? 'buy' : 'sell'}',
-                                    );
-                                    return;
-                                  }
-                                  setSheet(() {
-                                    saving = true;
-                                    error = null;
-                                  });
-                                  final svc = ref.read(
-                                    paperTradingServiceProvider,
-                                  )!;
-                                  final err = isBuy
-                                      ? await svc.buy(
-                                          widget.stock.ticker,
-                                          widget.stock.name,
-                                          shares,
-                                          currentPrice,
-                                        )
-                                      : await svc.sell(
-                                          widget.stock.ticker,
-                                          widget.stock.name,
-                                          shares,
-                                          currentPrice,
-                                        );
-                                  if (err != null) {
-                                    setSheet(() {
-                                      saving = false;
-                                      error = err;
-                                    });
-                                  } else {
-                                    if (ctx.mounted) Navigator.pop(ctx);
-                                    if (mounted) {
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            isBuy
-                                                ? 'Bought ${shares.toStringAsFixed(4)} ${widget.stock.ticker} for \$${dollarValue.toStringAsFixed(2)}'
-                                                : 'Sold ${shares.toStringAsFixed(4)} ${widget.stock.ticker}',
-                                          ),
-                                          backgroundColor: accent,
-                                        ),
-                                      );
-                                    }
-                                  }
-                                },
-                          child: saving
-                              ? const SizedBox(
-                                  height: 22,
-                                  width: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : Text(
-                                  isBuy
-                                      ? 'Buy ${widget.stock.ticker}'
-                                      : 'Sell ${widget.stock.ticker}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 16,
-                                  ),
-                                ),
-                        ),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
               );
             },
           );
         },
       ),
-    );
+    ).then((_) {
+      if (mounted) setState(() => _ticketDraftZone = null);
+      entryCtrl.dispose();
+      tpCtrl.dispose();
+      slCtrl.dispose();
+      qtyCtrl.dispose();
+      tpPctCtrl.dispose();
+      slPctCtrl.dispose();
+    });
   }
 
   String _getChartCoachingTip() {
@@ -2171,10 +2463,33 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
     final macdData = _macdData;
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: AppColors.bg,
+      extendBodyBehindAppBar: false,
       appBar: AppBar(
-        title: Text(widget.stock.ticker),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.stock.ticker,
+              style: AppText.mono(
+                16,
+                color: AppColors.text,
+                weight: FontWeight.w800,
+              ),
+            ),
+            Text(
+              widget.stock.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.caption.copyWith(color: AppColors.text3),
+            ),
+          ],
+        ),
         centerTitle: false,
+        backgroundColor: AppColors.bg2,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
         actions: [
           IconButton(
             icon: Icon(
@@ -2203,9 +2518,13 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
         child: Container(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
           decoration: BoxDecoration(
-            color: const Color(0xFF0D131A),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xF00B0E14), AppColors.bg],
+            ),
             border: Border(
-              top: BorderSide(color: Colors.white.withValues(alpha: 0.07)),
+              top: BorderSide(color: AppColors.line2),
             ),
           ),
           child: Row(
@@ -2225,7 +2544,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
-                        'BUY',
+                        'LONG',
                         style: TextStyle(
                           color: Colors.white,
                           fontSize: 16,
@@ -2259,7 +2578,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
-                        'SELL',
+                        'SHORT',
                         style: TextStyle(
                           color: Colors.white,
                           fontSize: 16,
@@ -2281,10 +2600,19 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
           ),
         ),
       ),
-      body: Column(
-        children: [
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF0A111B), AppColors.bg2, AppColors.bg],
+          ),
+        ),
+        child: Column(
+          children: [
           // ── Decision Strip (pinned — always visible) ─────────────────────
           _DecisionStrip(
+            isCrypto: widget.stock.isCrypto,
             price: displayPrice,
             changePercent: displayChange,
             signalAnalysis: _signalAnalysis,
@@ -2294,7 +2622,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
           // ── Data latency badge (stocks only) ─────────────────────────────
           if (!widget.stock.isCrypto)
             Container(
-              color: const Color(0xFF0D131A),
+              color: Colors.transparent,
               padding: const EdgeInsets.only(left: 16, bottom: 6),
               child: const Row(
                 children: [
@@ -2310,30 +2638,41 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
 
           // ── Tab bar ───────────────────────────────────────────────────────
           Container(
-            color: const Color(0xFF0D131A),
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: AppColors.bg.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.line2),
+            ),
             child: TabBar(
               controller: _tabController,
               isScrollable: true,
               tabAlignment: TabAlignment.start,
-              labelColor: const Color(0xFF12A28C),
-              unselectedLabelColor: const Color(0xFF8A95A3),
+              labelColor: AppColors.accentInk,
+              unselectedLabelColor: AppColors.text3,
               labelStyle: const TextStyle(
                 fontSize: 12.5,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
               ),
               unselectedLabelStyle: const TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w500,
               ),
-              indicatorColor: const Color(0xFF12A28C),
-              indicatorWeight: 2,
-              dividerColor: Colors.white10,
+              labelPadding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: EdgeInsets.zero,
+              indicator: BoxDecoration(
+                gradient: AppGradients.card,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.line2),
+              ),
+              indicatorSize: TabBarIndicatorSize.tab,
+              dividerColor: Colors.transparent,
               tabs: const [
                 Tab(text: 'Overview'),
                 Tab(text: 'Technical'),
                 Tab(text: 'Fundamental'),
                 Tab(text: 'Flow'),
-                Tab(text: 'Macro'),
                 Tab(text: 'Analyst'), // Phase 8 — DeepSeek-R1 deep analysis
               ],
             ),
@@ -2354,12 +2693,12 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                   analysisAsync,
                 ),
                 _buildFlowTab(),
-                _buildMacroTab(isGuest),
                 _buildAnalystTab(isGuest), // Phase 8
               ],
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -2379,7 +2718,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
-        const SliverToBoxAdapter(child: SizedBox(height: 12)),
+        const SliverToBoxAdapter(child: SizedBox(height: 8)),
 
         // Price range bar (open/high/low/close).
         // Always rendered — PriceHeroWidget shows "—" placeholders while
@@ -2387,7 +2726,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: PriceHeroWidget(
+            child: _OverviewStatsPanel(
               stock: widget.stock,
               liveQuote: _liveQuote,
               marketRange: _marketRange,
@@ -2403,7 +2742,7 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                 'Create a free account to unlock AI-powered signal analysis, '
                 'Bull/Base/Bear scenarios, price targets, and coaching nudges.',
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: _SignalBadge(
                 signalAnalysis: _signalAnalysis,
                 isLoading: _signalLoading,
@@ -2492,7 +2831,8 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
             child: _EducationalDisclaimer(),
           ),
         ),
-        const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        // Bottom clearance so the pinned BUY/SELL bar never overlaps cards.
+        const SliverToBoxAdapter(child: SizedBox(height: 120)),
       ],
     );
   }
@@ -2510,14 +2850,15 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
           ? const NeverScrollableScrollPhysics()
           : const BouncingScrollPhysics(),
       slivers: [
-        // Chart toolbar row (timeframe + type + gear icon)
+        // Chart toolbar row (timeframe + type + indicators button)
         SliverToBoxAdapter(
           child: Container(
-            color: const Color(0xFF0D1117),
+            color: Colors.transparent,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
             child: Row(
               children: [
-                Expanded(
+                SizedBox(
+                  width: 80,
                   child: TimeframeSelector(
                     selectedTimeframe: _timeframe,
                     onChanged: _onTimeframeChanged,
@@ -2529,38 +2870,106 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                   ),
                 ),
                 const SizedBox(width: 8),
-                ChartToolbar(
-                  chartType: _chartType,
-                  onChartTypeChanged: (t) {
-                    setState(() {
-                      _chartType = t;
-                      _chartController.setChartType(t);
-                    });
-                  },
-                  onSettingsTap: _showIndicatorSettings,
-                  onZoomReset: () => _chartController.resetZoom(),
-                  showVWAP: _showVWAP,
-                  onVwapToggle: () => setState(() => _showVWAP = !_showVWAP),
-                  onDeepAiTap: isGuest
-                      ? null
-                      : () async {
-                          final result = await showCrewAnalysisSheet(
-                            context,
-                            symbol: widget.stock.ticker,
-                            userLevel: 'intermediate',
-                          );
-                          if (result != null && mounted) _fetchSignalAnalysis();
-                        },
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    reverse: true,
+                    child: ChartToolbar(
+                      chartType: _chartType,
+                      onChartTypeChanged: (t) {
+                        setState(() {
+                          _chartType = t;
+                          _chartController.setChartType(t);
+                        });
+                      },
+                      onSettingsTap: () => setState(
+                        () => _showIndicatorPanel = !_showIndicatorPanel,
+                      ),
+                      onZoomReset: () => _chartController.resetZoom(),
+                      showVWAP: _showVWAP,
+                      onVwapToggle: () => setState(() => _showVWAP = !_showVWAP),
+                      drawingMode: TradeDrawingMode.none,
+                      onDrawingModeChanged: (mode) {
+                        if (mode == TradeDrawingMode.long) {
+                          _showPaperTradeSheet(startAsBuy: true);
+                        } else if (mode == TradeDrawingMode.short) {
+                          _showPaperTradeSheet(startAsBuy: false);
+                        }
+                      },
+                      onDeepAiTap: isGuest
+                          ? null
+                          : () async {
+                              final result = await showCrewAnalysisSheet(
+                                context,
+                                symbol: widget.stock.ticker,
+                                userLevel: 'intermediate',
+                              );
+                              if (result != null && mounted) _fetchSignalAnalysis();
+                            },
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
         ),
 
+        // Indicator control panel — collapsed by default. Appears only when
+        // the user taps the "Indicators" button in the toolbar above.
+        if (_candles.isNotEmpty && _showIndicatorPanel)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: _IndicatorControlPanel(
+                maType: _maType,
+                showRSI: _showRSI,
+                showMACD: _showMACD,
+                showBollingerBands: _showBollingerBands,
+                showVWAP: _showVWAP,
+                srType: _srType,
+                onRsi: () => setState(() => _showRSI = !_showRSI),
+                onMacd: () => setState(() => _showMACD = !_showMACD),
+                onSma: () => setState(() {
+                  _maType = switch (_maType) {
+                    MAType.sma => MAType.none,
+                    MAType.both => MAType.ema,
+                    MAType.ema => MAType.both,
+                    MAType.none => MAType.sma,
+                  };
+                }),
+                onEma: () => setState(() {
+                  _maType = switch (_maType) {
+                    MAType.ema => MAType.none,
+                    MAType.both => MAType.sma,
+                    MAType.sma => MAType.both,
+                    MAType.none => MAType.ema,
+                  };
+                }),
+                onBollinger: () => setState(
+                  () => _showBollingerBands = !_showBollingerBands,
+                ),
+                onVwap: () => setState(() => _showVWAP = !_showVWAP),
+                onSimpleSr: () => setState(
+                  () => _srType =
+                      _srType == SRType.simple ? SRType.none : SRType.simple,
+                ),
+                onPivot: () => setState(
+                  () => _srType =
+                      _srType == SRType.pivot ? SRType.none : SRType.pivot,
+                ),
+                onFib: () => setState(
+                  () => _srType = _srType == SRType.fibonacci
+                      ? SRType.none
+                      : SRType.fibonacci,
+                ),
+              ),
+            ),
+          ),
+
         // Main chart
         SliverToBoxAdapter(
           child: Container(
-            color: const Color(0xFF0D1117),
+            color: Colors.transparent,
             child: _hasError
                 ? _buildErrorChart()
                 : (_isLoading && _candles.isEmpty) || _candles.isEmpty
@@ -2583,42 +2992,28 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
                     showMACD: _showMACD,
                     onInteractionChanged: (active) =>
                         setState(() => _chartInteracting = active),
+                    drawingMode: _drawingMode,
+                    onTradeZonePlaced: (zone) {
+                      setState(() {
+                        _tradeZones.add(zone);
+                        _drawingMode = TradeDrawingMode.none; // auto-exit after draw
+                      });
+                    },
+                    onZoneHandleDrag: (id, handle, price) {
+                      final idx = _tradeZones.indexWhere((z) => z.id == id);
+                      if (idx == -1) return;
+                      setState(() {
+                        final z = _tradeZones[idx];
+                        _tradeZones[idx] = z.copyWith(
+                          entryPrice:  handle == 'entry'  ? price : null,
+                          targetPrice: handle == 'target' ? price : null,
+                          stopPrice:   handle == 'stop'   ? price : null,
+                        );
+                      });
+                    },
                   ),
           ),
         ),
-
-        // Indicator toggles
-        if (_candles.isNotEmpty)
-          SliverToBoxAdapter(
-            child: Container(
-              color: const Color(0xFF0D1117),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  _IndicatorToggle(
-                    label: 'RSI',
-                    active: _showRSI,
-                    color: const Color(0xFF4CAF50),
-                    onTap: () => setState(() => _showRSI = !_showRSI),
-                  ),
-                  const SizedBox(width: 8),
-                  _IndicatorToggle(
-                    label: 'MACD',
-                    active: _showMACD,
-                    color: const Color(0xFFFFEB3B),
-                    onTap: () => setState(() => _showMACD = !_showMACD),
-                  ),
-                  const SizedBox(width: 8),
-                  _IndicatorToggle(
-                    label: 'VWAP',
-                    active: _showVWAP,
-                    color: const Color(0xFF2196F3),
-                    onTap: () => setState(() => _showVWAP = !_showVWAP),
-                  ),
-                ],
-              ),
-            ),
-          ),
 
         const SliverToBoxAdapter(child: SizedBox(height: 16)),
 
@@ -2654,7 +3049,8 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
             ),
           ),
 
-        const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        // Bottom clearance so the pinned BUY/SELL bar never overlaps cards.
+        const SliverToBoxAdapter(child: SizedBox(height: 120)),
       ],
     );
   }
@@ -2806,7 +3202,8 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
           ),
         ),
 
-        const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        // Bottom clearance so the pinned BUY/SELL bar never overlaps cards.
+        const SliverToBoxAdapter(child: SizedBox(height: 120)),
       ],
     );
   }
@@ -2814,118 +3211,65 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
   // ── Tab 3: Flow ─────────────────────────────────────────────────────────
   // Market position gauge, money flow bars, order book depth.
   Widget _buildFlowTab() {
-    return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
-      slivers: [
-        const SliverToBoxAdapter(child: SizedBox(height: 12)),
+    return ColoredBox(
+      color: AppColors.bg2,
+      child: CustomScrollView(
+        physics: const BouncingScrollPhysics(),
+        slivers: [
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
 
-        // Market position sentiment gauge
-        if (_signalAnalysis != null)
+          // Market position sentiment gauge
+          if (_signalAnalysis != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: MarketPositionWidget(
+                  signal: _signalAnalysis!,
+                  currentPrice: _liveQuote?.price ?? widget.stock.price,
+                ),
+              ),
+            ),
+
+          // Money flow — candle-computed bars + optional backend CMF section
+          if (_candles.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: MoneyFlowWidget(
+                  candles: _candles,
+                  isCrypto: widget.stock.isCrypto,
+                  backendData: _moneyFlowData,
+                ),
+              ),
+            ),
+
+          // Order book depth
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: MarketPositionWidget(
-                signal: _signalAnalysis!,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: OrderBookWidget(
+                symbol: widget.stock.ticker,
+                isCrypto: widget.stock.isCrypto,
                 currentPrice: _liveQuote?.price ?? widget.stock.price,
               ),
             ),
           ),
 
-        // Money flow — candle-computed bars + optional backend CMF section
-        if (_candles.isNotEmpty)
+          // Options summary card (Phase 5) — graceful "unavailable" for crypto
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: MoneyFlowWidget(
-                candles: _candles,
+              child: OptionsCardWidget(
+                symbol: widget.stock.ticker,
                 isCrypto: widget.stock.isCrypto,
-                backendData: _moneyFlowData,
               ),
             ),
           ),
 
-        // Order book depth
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: OrderBookWidget(
-              symbol: widget.stock.ticker,
-              isCrypto: widget.stock.isCrypto,
-              currentPrice: _liveQuote?.price ?? widget.stock.price,
-            ),
-          ),
-        ),
-
-        // Options summary card (Phase 5) — graceful "unavailable" for crypto
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: OptionsCardWidget(
-              symbol: widget.stock.ticker,
-              isCrypto: widget.stock.isCrypto,
-            ),
-          ),
-        ),
-
-        const SliverToBoxAdapter(child: SizedBox(height: 32)),
-      ],
-    );
-  }
-
-  // ── Tab 4: Macro ────────────────────────────────────────────────────────
-  // FRED macro environment, inflation/rates context, macro flags.
-  Widget _buildMacroTab(bool isGuest) {
-    final hasMacro =
-        _macroOverview != null ||
-        (_signalAnalysis?.correlation?.macroFlags.isNotEmpty ?? false);
-
-    if (isGuest) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Text(
-            'Sign in to view macro environment data.',
-            style: TextStyle(color: Color(0xFF8A95A3), fontSize: 14),
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
-    }
-
-    if (!hasMacro) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.public_off, color: Color(0xFF8A95A3), size: 36),
-              SizedBox(height: 12),
-              Text(
-                'Macro data loading…',
-                style: TextStyle(color: Color(0xFF8A95A3), fontSize: 14),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
-      slivers: [
-        const SliverToBoxAdapter(child: SizedBox(height: 12)),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: MacroCard(
-              macro: _macroOverview,
-              macroFlags: _signalAnalysis?.correlation?.macroFlags ?? [],
-            ),
-          ),
-        ),
-        const SliverToBoxAdapter(child: SizedBox(height: 32)),
-      ],
+          // Bottom clearance so the pinned BUY/SELL bar never overlaps cards.
+          const SliverToBoxAdapter(child: SizedBox(height: 140)),
+        ],
+      ),
     );
   }
 
@@ -3146,7 +3490,8 @@ class _AssetChartScreenState extends ConsumerState<AssetChartScreen>
           ),
         ],
 
-        const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        // Bottom clearance so the pinned BUY/SELL bar never overlaps cards.
+        const SliverToBoxAdapter(child: SizedBox(height: 120)),
       ],
     );
   }
@@ -3347,6 +3692,63 @@ class _QuickBtn extends StatelessWidget {
   );
 }
 
+/// Small label text above a price field in the trade sheet.
+class _SheetLabel extends StatelessWidget {
+  final String text;
+  const _SheetLabel(this.text);
+  @override
+  Widget build(BuildContext context) => Text(
+        text,
+        style: const TextStyle(
+            color: Colors.white38, fontSize: 11, fontWeight: FontWeight.w600),
+      );
+}
+
+/// A compact price input field used in the LONG/SHORT trade sheet.
+/// Pass [suffix] (e.g. '%') to replace the default '\$' prefix with a suffix.
+class _PriceField extends StatelessWidget {
+  final TextEditingController controller;
+  final Color accent;
+  final String hint;
+  final VoidCallback onChange;
+  final String? suffix;
+  const _PriceField({
+    required this.controller,
+    required this.accent,
+    required this.hint,
+    required this.onChange,
+    this.suffix,
+  });
+  @override
+  Widget build(BuildContext context) => TextField(
+        controller: controller,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        style: const TextStyle(
+            color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+        onChanged: (_) => onChange(),
+        decoration: InputDecoration(
+          prefixText: suffix != null ? null : '\$ ',
+          prefixStyle: const TextStyle(color: Colors.white54, fontSize: 15),
+          suffixText: suffix,
+          suffixStyle: const TextStyle(color: Colors.white54, fontSize: 15),
+          hintText: hint,
+          hintStyle: const TextStyle(color: Colors.white24, fontSize: 15),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: accent.withValues(alpha: 0.3)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: accent, width: 1.5),
+          ),
+          filled: true,
+          fillColor: Colors.white.withValues(alpha: 0.05),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        ),
+      );
+}
+
 class _AnalyseCTACard extends StatelessWidget {
   final VoidCallback onTap;
   const _AnalyseCTACard({required this.onTap});
@@ -3535,7 +3937,7 @@ class _TechnicalHighlightsSection extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 22),
           ...highlights.map(
             (h) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -3573,13 +3975,479 @@ class _TechnicalHighlightsSection extends StatelessWidget {
   }
 }
 
+class _OverviewStatsPanel extends StatelessWidget {
+  final StockSummary stock;
+  final Quote? liveQuote;
+  final MarketRange? marketRange;
+
+  const _OverviewStatsPanel({
+    required this.stock,
+    required this.liveQuote,
+    required this.marketRange,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final r = marketRange;
+    final currentPrice = liveQuote?.price ?? r?.currentPrice ?? stock.price;
+    final open = r?.open;
+    final dayHigh = r?.dayHigh;
+    final dayLow = r?.dayLow;
+    final volume = r?.volume?.toDouble();
+    final week52Low = r?.yearLow;
+    final week52High = r?.yearHigh;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF10151D),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.line2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _OverviewValueColumn(
+                  label: 'OPEN',
+                  value: _money(open),
+                ),
+              ),
+              Expanded(
+                child: _OverviewValueColumn(
+                  label: 'DAY HIGH',
+                  value: _money(dayHigh),
+                  valueColor: AppColors.upInk,
+                  align: TextAlign.center,
+                ),
+              ),
+              Expanded(
+                child: _OverviewValueColumn(
+                  label: 'DAY LOW',
+                  value: _money(dayLow),
+                  valueColor: AppColors.downInk,
+                  align: TextAlign.right,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Daily range bar — day low → day high with a current-price marker.
+          _RangeBar(
+            label: 'DAY RANGE',
+            low: dayLow,
+            high: dayHigh,
+            current: currentPrice,
+          ),
+          const SizedBox(height: 14),
+          // 52-week range bar — year low → year high with a marker.
+          _RangeBar(
+            label: '52-WEEK RANGE',
+            low: week52Low,
+            high: week52High,
+            current: currentPrice,
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: AppColors.line2),
+          const SizedBox(height: 12),
+          // Supporting stats — real fetched values only ("--" when missing).
+          Row(
+            children: [
+              Expanded(
+                child: _OverviewValueColumn(
+                  label: '52W LOW',
+                  value: _money(week52Low),
+                ),
+              ),
+              Expanded(
+                child: _OverviewValueColumn(
+                  label: '52W HIGH',
+                  value: _money(week52High),
+                  align: TextAlign.center,
+                ),
+              ),
+              Expanded(
+                child: _OverviewValueColumn(
+                  label: 'VOLUME',
+                  value: _compact(volume),
+                  align: TextAlign.right,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _money(double? value) {
+    if (value == null || value <= 0) return '--';
+    if (value >= 1000) return '\$${value.toStringAsFixed(2)}';
+    if (value >= 1) return '\$${value.toStringAsFixed(2)}';
+    return '\$${value.toStringAsFixed(4)}';
+  }
+
+  static String _compact(double? value) {
+    if (value == null || value <= 0) return '--';
+    if (value >= 1e12) return '${(value / 1e12).toStringAsFixed(2)}T';
+    if (value >= 1e9) return '${(value / 1e9).toStringAsFixed(2)}B';
+    if (value >= 1e6) return '${(value / 1e6).toStringAsFixed(2)}M';
+    if (value >= 1e3) return '${(value / 1e3).toStringAsFixed(1)}K';
+    return value.toStringAsFixed(0);
+  }
+}
+
+class _OverviewValueColumn extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color valueColor;
+  final TextAlign align;
+
+  const _OverviewValueColumn({
+    required this.label,
+    required this.value,
+    this.valueColor = AppColors.text,
+    this.align = TextAlign.left,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final alignment = align == TextAlign.center
+        ? Alignment.center
+        : align == TextAlign.right
+            ? Alignment.centerRight
+            : Alignment.centerLeft;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          label,
+          textAlign: align,
+          style: const TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: AppColors.text4,
+            letterSpacing: 0.5,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 7),
+        Align(
+          alignment: alignment,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              textAlign: align,
+              style: AppText.mono(
+                14,
+                color: valueColor,
+                weight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Horizontal range bar — renders [low] → [high] with a marker at [current].
+/// Shows an inert empty track and "--" labels when values are missing.
+class _RangeBar extends StatelessWidget {
+  final String label;
+  final double? low;
+  final double? high;
+  final double? current;
+
+  const _RangeBar({
+    required this.label,
+    required this.low,
+    required this.high,
+    required this.current,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final lo = low;
+    final hi = high;
+    final cur = current;
+    final double? ratio = (lo != null &&
+            hi != null &&
+            lo > 0 &&
+            hi > lo &&
+            cur != null &&
+            cur > 0)
+        ? ((cur - lo) / (hi - lo)).clamp(0.0, 1.0)
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: AppColors.text4,
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 7),
+        SizedBox(
+          height: 12,
+          child: LayoutBuilder(
+            builder: (context, c) {
+              final w = c.maxWidth;
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned.fill(
+                    top: 4,
+                    bottom: 4,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: const ColoredBox(
+                        color: Color(0xFF2A3341),
+                      ),
+                    ),
+                  ),
+                  if (ratio != null)
+                    Positioned(
+                      left: 0,
+                      top: 4,
+                      bottom: 4,
+                      width: (ratio * w).clamp(0.0, w),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: const ColoredBox(color: AppColors.upInk),
+                      ),
+                    ),
+                  if (ratio != null)
+                    Positioned(
+                      left: (ratio * w - 4).clamp(0.0, w - 8),
+                      top: 2,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xFF10151D),
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Text(
+              lo != null && lo > 0 ? _OverviewStatsPanel._money(lo) : '--',
+              style: AppText.mono(
+                11,
+                color: AppColors.text2,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              hi != null && hi > 0 ? _OverviewStatsPanel._money(hi) : '--',
+              style: AppText.mono(
+                11,
+                color: AppColors.text2,
+                weight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LiveStatePill extends StatelessWidget {
+  final bool isCrypto;
+
+  const _LiveStatePill({required this.isCrypto});
+
+  @override
+  Widget build(BuildContext context) {
+    final label = isCrypto ? 'LIVE' : 'DELAYED';
+    final color = isCrypto ? AppColors.upInk : AppColors.warn;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.30)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: AppText.mono(10, color: color, weight: FontWeight.w800),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IndicatorControlPanel extends StatelessWidget {
+  final MAType maType;
+  final bool showRSI;
+  final bool showMACD;
+  final bool showBollingerBands;
+  final bool showVWAP;
+  final SRType srType;
+  final VoidCallback onRsi;
+  final VoidCallback onMacd;
+  final VoidCallback onSma;
+  final VoidCallback onEma;
+  final VoidCallback onBollinger;
+  final VoidCallback onVwap;
+  final VoidCallback onSimpleSr;
+  final VoidCallback onPivot;
+  final VoidCallback onFib;
+
+  const _IndicatorControlPanel({
+    required this.maType,
+    required this.showRSI,
+    required this.showMACD,
+    required this.showBollingerBands,
+    required this.showVWAP,
+    required this.srType,
+    required this.onRsi,
+    required this.onMacd,
+    required this.onSma,
+    required this.onEma,
+    required this.onBollinger,
+    required this.onVwap,
+    required this.onSimpleSr,
+    required this.onPivot,
+    required this.onFib,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final smaActive = maType == MAType.sma || maType == MAType.both;
+    final emaActive = maType == MAType.ema || maType == MAType.both;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        gradient: AppGradients.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.line2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _IndicatorGroup(
+            title: 'Subcharts',
+            children: [
+              _IndicatorToggle(
+                label: 'RSI',
+                active: showRSI,
+                color: const Color(0xFF4CAF50),
+                onTap: onRsi,
+              ),
+              _IndicatorToggle(
+                label: 'MACD',
+                active: showMACD,
+                color: const Color(0xFFFFEB3B),
+                onTap: onMacd,
+              ),
+            ],
+          ),
+          _IndicatorGroup(
+            title: 'Moving averages',
+            children: [
+              _IndicatorToggle(label: 'SMA 20', active: smaActive, color: const Color(0xFFFFEB3B), onTap: onSma),
+              _IndicatorToggle(label: 'SMA 50', active: smaActive, color: const Color(0xFFFF9800), onTap: onSma),
+              _IndicatorToggle(label: 'SMA 200', active: smaActive, color: const Color(0xFFE91E63), onTap: onSma),
+              _IndicatorToggle(label: 'EMA 12', active: emaActive, color: const Color(0xFF00BCD4), onTap: onEma),
+              _IndicatorToggle(label: 'EMA 26', active: emaActive, color: const Color(0xFF9C27B0), onTap: onEma),
+              _IndicatorToggle(label: 'EMA 50', active: emaActive, color: const Color(0xFF4CAF50), onTap: onEma),
+            ],
+          ),
+          _IndicatorGroup(
+            title: 'Volatility',
+            children: [
+              _IndicatorToggle(label: 'Bollinger Bands', active: showBollingerBands, color: const Color(0xFF64B5F6), onTap: onBollinger),
+              _IndicatorToggle(label: 'VWAP', active: showVWAP, color: const Color(0xFF2196F3), onTap: onVwap),
+            ],
+          ),
+          _IndicatorGroup(
+            title: 'Support / resistance',
+            bottom: false,
+            children: [
+              _IndicatorToggle(label: 'Support', active: srType == SRType.simple, color: AppColors.upInk, onTap: onSimpleSr),
+              _IndicatorToggle(label: 'Resistance', active: srType == SRType.simple, color: AppColors.downInk, onTap: onSimpleSr),
+              _IndicatorToggle(label: 'Pivot Points', active: srType == SRType.pivot, color: AppColors.warn, onTap: onPivot),
+              _IndicatorToggle(label: 'Fibonacci', active: srType == SRType.fibonacci, color: const Color(0xFFC084FC), onTap: onFib),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IndicatorGroup extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  final bool bottom;
+
+  const _IndicatorGroup({
+    required this.title,
+    required this.children,
+    this.bottom = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottom ? 9 : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title.toUpperCase(), style: AppText.caps(color: AppColors.text4)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: children),
+        ],
+      ),
+    );
+  }
+}
+
 class _DecisionStrip extends StatelessWidget {
+  final bool isCrypto;
   final double price;
   final double changePercent;
   final SignalAnalysis? signalAnalysis;
   final bool signalLoading;
 
   const _DecisionStrip({
+    required this.isCrypto,
     required this.price,
     required this.changePercent,
     required this.signalAnalysis,
@@ -3597,13 +4465,23 @@ class _DecisionStrip extends StatelessWidget {
     // Derive signal display values
     final label = signalAnalysis?.signalLabel ?? '';
     final score = signalAnalysis?.compositeScore ?? 0.0;
-    final insight = signalAnalysis?.correlation?.scenarioDescription;
-
     final (pillText, pillFg, pillBg) = _pillStyle(label, signalLoading);
 
     return Container(
-      color: const Color(0xFF0D131A),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 20,
+            offset: Offset(0, 10),
+          ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3620,12 +4498,14 @@ class _DecisionStrip extends StatelessWidget {
                     : 4)}',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 28,
+                  fontSize: 24,
                   fontWeight: FontWeight.w700,
                   letterSpacing: -0.5,
                 ),
               ),
               const SizedBox(width: 10),
+              _LiveStatePill(isCrypto: isCrypto),
+              const SizedBox(width: 8),
               // % change badge
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -3692,7 +4572,7 @@ class _DecisionStrip extends StatelessWidget {
 
           // ── Row 2: score bar (only when loaded) ─────────────────────────
           if (!signalLoading && signalAnalysis != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             ClipRRect(
               borderRadius: BorderRadius.circular(2),
               child: LinearProgressIndicator(
@@ -3705,34 +4585,6 @@ class _DecisionStrip extends StatelessWidget {
                       : const Color(0xFFFF5C5C),
                 ),
               ),
-            ),
-          ],
-
-          // ── Row 3: one-line actionable insight ──────────────────────────
-          if (!signalLoading && insight != null && insight.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.lightbulb_outline,
-                  size: 13,
-                  color: Color(0xFF8A95A3),
-                ),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    insight,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFF8A95A3),
-                      fontSize: 11.5,
-                      height: 1.4,
-                    ),
-                  ),
-                ),
-              ],
             ),
           ],
 

@@ -36,43 +36,74 @@ class TimeframeSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final timeframes = supportedTimeframes ?? _timeframes;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: timeframes.map((tf) {
-          final isSelected = tf == selectedTimeframe;
-          return Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: GestureDetector(
-              onTap: () {
-                if (tf != selectedTimeframe) onChanged(tf);
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? const Color(0xFF12A28C)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: isSelected
-                        ? const Color(0xFF12A28C)
-                        : Colors.white12,
+
+    // Ensure selected value exists in list; fall back to first item.
+    final effectiveSelected =
+        timeframes.contains(selectedTimeframe) ? selectedTimeframe : timeframes.first;
+
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111925),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: effectiveSelected,
+          isDense: true,
+          icon: const Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: Color(0xFF8A95A3),
+            size: 16,
+          ),
+          dropdownColor: const Color(0xFF111925),
+          style: const TextStyle(
+            color: Color(0xFFE2E8F0),
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.2,
+          ),
+          // Selected item shown in the button — highlighted in accent colour.
+          selectedItemBuilder: (context) => timeframes
+              .map(
+                (tf) => Center(
+                  child: Text(
+                    tf,
+                    style: const TextStyle(
+                      color: Color(0xFF12A28C),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.3,
+                    ),
                   ),
                 ),
-                child: Text(
-                  tf,
-                  style: TextStyle(
-                    color: isSelected ? Colors.white : Colors.white54,
-                    fontSize: 11,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                    letterSpacing: 0.2,
+              )
+              .toList(),
+          items: timeframes
+              .map(
+                (tf) => DropdownMenuItem<String>(
+                  value: tf,
+                  child: Text(
+                    tf,
+                    style: TextStyle(
+                      color: tf == effectiveSelected
+                          ? const Color(0xFF12A28C)
+                          : const Color(0xFFE2E8F0),
+                      fontSize: 12,
+                      fontWeight: tf == effectiveSelected
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
-            ),
-          );
-        }).toList(),
+              )
+              .toList(),
+          onChanged: (tf) {
+            if (tf != null && tf != selectedTimeframe) onChanged(tf);
+          },
+        ),
       ),
     );
   }

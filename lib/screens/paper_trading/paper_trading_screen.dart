@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/paper_account.dart';
+import '../../models/paper_trade_order.dart';
 import '../../providers/paper_trading_provider.dart';
 import '../../services/backend_service.dart';
+import '../../services/paper_trade_calculator.dart';
 import '../../widgets/disclaimer_banner.dart';
 import '../../widgets/glass_card.dart';
 
@@ -28,11 +30,15 @@ class _PaperTradingScreenState extends ConsumerState<PaperTradingScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this);
+    _tabs = TabController(length: 3, vsync: this);
     // Refresh prices every 30 seconds
     _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       final holdings = ref.read(paperHoldingsProvider).valueOrNull ?? [];
-      _fetchPrices(holdings);
+      final trades = ref.read(activeTradesProvider).valueOrNull ?? [];
+      _fetchPriceSymbols([
+        ...holdings.map((h) => h.symbol),
+        ...trades.map((t) => t.symbol),
+      ]);
     });
   }
 
@@ -44,20 +50,42 @@ class _PaperTradingScreenState extends ConsumerState<PaperTradingScreen>
   }
 
   Future<void> _fetchPrices(List<PaperHolding> holdings) async {
-    if (holdings.isEmpty) return;
-    final quotes = await _backend.getQuotes(holdings.map((h) => h.symbol).toList());
+    await _fetchPriceSymbols(holdings.map((h) => h.symbol).toList());
+  }
+
+  Future<void> _fetchPriceSymbols(List<String> symbols) async {
+    final uniqueSymbols = symbols.map((s) => s.toUpperCase()).toSet().toList();
+    if (uniqueSymbols.isEmpty) return;
+    final quotes = await _backend.getQuotes(uniqueSymbols);
     final m = <String, double>{};
     quotes.forEach((sym, q) {
       final p = (q['price'] as num?)?.toDouble() ??
           (q['current_price'] as num?)?.toDouble();
       if (p != null) m[sym] = p;
     });
-    if (mounted) setState(() { _prices = m; _lastRefreshed = DateTime.now(); });
+    final service = ref.read(paperTradingServiceProvider);
+    for (final entry in m.entries) {
+      await service?.checkAndCloseTrades(entry.key, entry.value);
+    }
+    if (mounted) {
+      setState(() {
+        _prices = {..._prices, ...m};
+        _lastRefreshed = DateTime.now();
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final accountAsync = ref.watch(paperAccountProvider);
+    ref.listen<AsyncValue<List<PaperHolding>>>(paperHoldingsProvider, (_, next) {
+      next.whenData(_fetchPrices);
+    });
+    ref.listen<AsyncValue<List<PaperTradeOrder>>>(activeTradesProvider, (_, next) {
+      next.whenData(
+        (trades) => _fetchPriceSymbols(trades.map((t) => t.symbol).toList()),
+      );
+    });
 
     return accountAsync.when(
       loading: () => const _LoadingView(),
@@ -126,7 +154,7 @@ class _ActivationViewState extends State<_ActivationView> {
             const SizedBox(height: 12),
             _Feature(Icons.show_chart, 'Live real-time market prices'),
             const SizedBox(height: 12),
-            _Feature(Icons.receipt_long, 'Capital gains tax simulation (22% / 15%)'),
+            _Feature(Icons.receipt_long, 'Commission simulation (0.3% per trade)'),
             const SizedBox(height: 12),
             _Feature(Icons.insights, 'Track P&L, tax, and profit margin'),
             const SizedBox(height: 40),
@@ -237,6 +265,7 @@ class _TradingDashboard extends ConsumerWidget {
           tabs: const [
             Tab(text: 'Holdings'),
             Tab(text: 'Transactions'),
+            Tab(text: 'Active Trades'),
           ],
         ),
 
@@ -257,6 +286,10 @@ class _TradingDashboard extends ConsumerWidget {
                 onReset: () => _confirmReset(context, ref),
               ),
               _TransactionsTab(txAsync: txAsync),
+              _ActiveTradesTab(
+                prices: prices,
+                onRefresh: () => onRefreshPrices(holdings),
+              ),
             ],
           ),
         ),
@@ -470,9 +503,6 @@ class _PaperHoldingCard extends StatelessWidget {
     final pnlColor = holding.isPositive ? green : Colors.redAccent;
     final fmt = NumberFormat('#,##0.00');
     final days = holding.holdingDays;
-    final termLabel = days != null
-        ? '${days}d · ${holding.isShortTerm ? 'SHORT TERM' : 'LONG TERM'}'
-        : null;
 
     return GlassCard(
       padding: const EdgeInsets.all(14),
@@ -486,21 +516,10 @@ class _PaperHoldingCard extends StatelessWidget {
                   Row(children: [
                     Text(holding.symbol,
                         style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
-                    if (termLabel != null) ...[
+                    if (days != null) ...[
                       const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: holding.isShortTerm
-                              ? Colors.orange.withValues(alpha: 0.18)
-                              : green.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(termLabel,
-                            style: TextStyle(
-                                color: holding.isShortTerm ? Colors.orange : green,
-                                fontSize: 9, fontWeight: FontWeight.w800)),
-                      ),
+                      Text('${days}d held',
+                          style: const TextStyle(color: Colors.white30, fontSize: 10)),
                     ],
                   ]),
                   Text(holding.name,
@@ -541,20 +560,19 @@ class _PaperHoldingCard extends StatelessWidget {
             _D('Cost Basis', '\$${fmt.format(holding.totalCost)}'),
           ]),
 
-          // Tax / profit margin row (only when there's a price and unrealized profit)
+          // Commission / profit margin row (only when there's a price and unrealized P&L)
           if (holding.unrealizedPnl != null && holding.unrealizedPnl! != 0) ...[
             const SizedBox(height: 8),
             const Divider(height: 1, color: Colors.white12),
             const SizedBox(height: 8),
             Row(children: [
-              _D('Tax Rate',
-                  '${(holding.holding.taxRate * 100).toStringAsFixed(0)}%'),
-              if (holding.estimatedTax != null)
-                _D('Est. Tax',
-                    '\$${fmt.format(holding.estimatedTax!)}'),
-              if (holding.afterTaxPnl != null)
-                _D('After-Tax P&L',
-                    '${holding.afterTaxPnl! >= 0 ? '+' : ''}\$${fmt.format(holding.afterTaxPnl!)}'),
+              const _D('Commission', '0.3%'),
+              if (holding.estimatedCommission != null)
+                _D('Est. Commission',
+                    '\$${fmt.format(holding.estimatedCommission!)}'),
+              if (holding.afterCommissionPnl != null)
+                _D('After-Commission P&L',
+                    '${holding.afterCommissionPnl! >= 0 ? '+' : ''}\$${fmt.format(holding.afterCommissionPnl!)}'),
               if (holding.profitMarginPct != null)
                 _D('Margin',
                     '${holding.profitMarginPct!.toStringAsFixed(1)}%'),
@@ -661,24 +679,6 @@ class _TxCard extends StatelessWidget {
                       const SizedBox(width: 6),
                       Text(tx.symbol,
                           style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
-                      if (!isBuy && tx.holdingDays != null) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: tx.isShortTerm
-                                ? Colors.orange.withValues(alpha: 0.18)
-                                : green.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            tx.isShortTerm ? 'SHORT' : 'LONG',
-                            style: TextStyle(
-                                color: tx.isShortTerm ? Colors.orange : green,
-                                fontSize: 9, fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                      ],
                     ]),
                     Text(
                       '${tx.shares.toStringAsFixed(4)} shares @ \$${fmt.format(tx.price)}',
@@ -713,8 +713,8 @@ class _TxCard extends StatelessWidget {
             ],
           ),
 
-          // Tax breakdown for SELL transactions
-          if (!isBuy && tx.taxPaid != null && tx.taxPaid! > 0) ...[
+          // Commission breakdown for SELL transactions
+          if (!isBuy && tx.commission != null && tx.commission! > 0) ...[
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(10),
@@ -725,16 +725,15 @@ class _TxCard extends StatelessWidget {
               child: Column(
                 children: [
                   _TaxRow(
-                    label: 'Capital Gains Tax (${((tx.taxRate ?? 0) * 100).toStringAsFixed(0)}% '
-                        '${tx.isShortTerm ? 'short-term' : 'long-term'})',
-                    value: '-\$${fmt.format(tx.taxPaid!)}',
+                    label: 'Commission (0.3%)',
+                    value: '-\$${fmt.format(tx.commission!)}',
                     valueColor: Colors.orange,
                   ),
                   const SizedBox(height: 4),
                   _TaxRow(
-                    label: 'After-Tax Profit',
-                    value: '${(tx.afterTaxPnl ?? 0) >= 0 ? '+' : ''}\$${fmt.format(tx.afterTaxPnl ?? 0)}',
-                    valueColor: (tx.afterTaxPnl ?? 0) >= 0 ? green : Colors.redAccent,
+                    label: 'After-Commission Profit',
+                    value: '${(tx.afterCommissionPnl ?? 0) >= 0 ? '+' : ''}\$${fmt.format(tx.afterCommissionPnl ?? 0)}',
+                    valueColor: (tx.afterCommissionPnl ?? 0) >= 0 ? green : Colors.redAccent,
                     bold: true,
                   ),
                   if (tx.profitMarginPct != null) ...[
@@ -750,17 +749,14 @@ class _TxCard extends StatelessWidget {
             ),
           ],
 
-          // Zero-tax sell (loss) — still show margin
-          if (!isBuy && (tx.taxPaid == null || tx.taxPaid == 0) && tx.realizedPnl != null) ...[
+          // SELL with loss or no commission recorded
+          if (!isBuy && (tx.commission == null || tx.commission == 0) && tx.realizedPnl != null) ...[
             const SizedBox(height: 6),
             Row(children: [
               const Icon(Icons.info_outline, size: 12, color: Colors.white30),
               const SizedBox(width: 4),
               Text(
-                tx.realizedPnl! < 0
-                    ? 'Loss — no tax applicable. '
-                        'Margin: ${tx.profitMarginPct?.toStringAsFixed(2) ?? '—'}%'
-                    : 'No tax recorded.',
+                'Margin: ${tx.profitMarginPct?.toStringAsFixed(2) ?? '—'}%',
                 style: const TextStyle(color: Colors.white30, fontSize: 11),
               ),
             ]),
@@ -796,6 +792,240 @@ class _TaxRow extends StatelessWidget {
                 fontSize: 11,
                 fontWeight: bold ? FontWeight.w700 : FontWeight.w600)),
       ]);
+}
+
+// ── Active Trades Tab ─────────────────────────────────────────────────────────
+
+class _ActiveTradesTab extends ConsumerWidget {
+  final Map<String, double> prices;
+  final VoidCallback onRefresh;
+
+  const _ActiveTradesTab({required this.prices, required this.onRefresh});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final activeAsync = ref.watch(activeTradesProvider);
+    final closedAsync = ref.watch(closedTradesProvider);
+
+    return activeAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (e, _) => Center(
+          child: Text('Error: $e', style: const TextStyle(color: Colors.white54))),
+      data: (activeTrades) {
+        return closedAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => const SizedBox.shrink(),
+          data: (closedTrades) {
+            if (activeTrades.isEmpty && closedTrades.isEmpty) {
+              return const Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.swap_vert_circle_outlined, size: 56, color: Colors.white24),
+                    SizedBox(height: 16),
+                    Text('No directional trades yet',
+                        style: TextStyle(color: Colors.white54, fontSize: 15)),
+                    SizedBox(height: 8),
+                    Text('Open any stock chart and tap LONG or SHORT',
+                        style: TextStyle(color: Colors.white30, fontSize: 13)),
+                  ],
+                ),
+              );
+            }
+
+            return RefreshIndicator(
+              onRefresh: () async => onRefresh(),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                children: [
+                  if (activeTrades.isNotEmpty) ...[
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: Text('OPEN POSITIONS',
+                          style: TextStyle(color: Colors.white30, fontSize: 11,
+                              fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                    ),
+                    ...activeTrades.map((t) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _ActiveTradeCard(trade: t,
+                          currentPrice: prices[t.symbol]),
+                    )),
+                    const SizedBox(height: 16),
+                  ],
+                  if (closedTrades.isNotEmpty) ...[
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: Text('CLOSED TRADES',
+                          style: TextStyle(color: Colors.white30, fontSize: 11,
+                              fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                    ),
+                    ...closedTrades.map((t) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _ClosedTradeCard(trade: t),
+                    )),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _ActiveTradeCard extends ConsumerWidget {
+  final PaperTradeOrder trade;
+  final double? currentPrice;
+  const _ActiveTradeCard({required this.trade, this.currentPrice});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    const green = Color(0xFF12A28C);
+    final isLong = trade.isLong;
+    final dirColor = isLong ? green : Colors.redAccent;
+    final fmt = NumberFormat('#,##0.00');
+
+    final estimate =
+        currentPrice != null ? PaperTradeCalculator.forTrade(trade, currentPrice!) : null;
+    final unrealized = estimate?.grossPnl;
+    final unrealizedColor = (unrealized ?? 0) >= 0 ? green : Colors.redAccent;
+
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: dirColor.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(isLong ? 'LONG' : 'SHORT',
+                  style: TextStyle(color: dirColor, fontSize: 10, fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(width: 8),
+            Text(trade.symbol,
+                style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
+            const Spacer(),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Close paper trade',
+              icon: const Icon(Icons.remove_circle_outline,
+                  size: 18, color: Colors.white54),
+              onPressed: currentPrice == null
+                  ? null
+                  : () async {
+                      await ref
+                          .read(paperTradingServiceProvider)
+                          ?.closeDirectionalTrade(
+                            tradeId: trade.id,
+                            trade: trade,
+                            closePrice: currentPrice!,
+                            reason: 'MANUAL_CLOSE',
+                          );
+                    },
+            ),
+            if (unrealized != null)
+              Text(
+                '${unrealized >= 0 ? '+' : ''}\$${fmt.format(unrealized)}',
+                style: TextStyle(color: unrealizedColor, fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+          ]),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: Colors.white12),
+          const SizedBox(height: 10),
+          Row(children: [
+            _D('Entry', '\$${fmt.format(trade.entryPrice)}'),
+            _D('TP', '\$${fmt.format(trade.takeProfit)}'),
+            _D('SL', '\$${fmt.format(trade.stopLoss)}'),
+            _D('Qty', trade.quantity.toStringAsFixed(4)),
+          ]),
+          const SizedBox(height: 6),
+          Row(children: [
+            _D('R/R', '${trade.riskRewardRatio.toStringAsFixed(2)}x'),
+            _D('Pos. Value', '\$${fmt.format(trade.positionValue)}'),
+            if (currentPrice != null)
+              _D('Live', '\$${fmt.format(currentPrice!)}'),
+            if (estimate != null)
+              _D('P/L %', '${estimate.pnlPercent.toStringAsFixed(2)}%'),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
+class _ClosedTradeCard extends StatelessWidget {
+  final PaperTradeOrder trade;
+  const _ClosedTradeCard({required this.trade});
+
+  @override
+  Widget build(BuildContext context) {
+    const green = Color(0xFF12A28C);
+    final isLong = trade.isLong;
+    final dirColor = isLong ? green : Colors.redAccent;
+    final netPnl = trade.netPnl ?? 0;
+    final pnlColor = netPnl >= 0 ? green : Colors.redAccent;
+    final fmt = NumberFormat('#,##0.00');
+    final dateFmt = DateFormat('MMM d, h:mm a');
+
+    String reasonLabel = switch (trade.closeReason) {
+      'TP_HIT' => 'Take Profit Hit',
+      'SL_HIT' => 'Stop Loss Hit',
+      'MANUAL_CLOSE' => 'Manually Closed',
+      'MANUAL' => 'Manually Closed',
+      _ => 'Closed',
+    };
+
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: dirColor.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(isLong ? 'LONG' : 'SHORT',
+                  style: TextStyle(color: dirColor, fontSize: 10, fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(width: 8),
+            Text(trade.symbol,
+                style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
+            const Spacer(),
+            Text(
+              '${netPnl >= 0 ? '+' : ''}\$${fmt.format(netPnl)}',
+              style: TextStyle(color: pnlColor, fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Row(children: [
+            Text(reasonLabel,
+                style: const TextStyle(color: Colors.white38, fontSize: 11)),
+            const SizedBox(width: 6),
+            if (trade.closedAt != null)
+              Text(dateFmt.format(trade.closedAt!),
+                  style: const TextStyle(color: Colors.white24, fontSize: 11)),
+          ]),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: Colors.white12),
+          const SizedBox(height: 8),
+          Row(children: [
+            _D('Entry', '\$${fmt.format(trade.entryPrice)}'),
+            _D('Exit', '\$${fmt.format(trade.closePrice ?? 0)}'),
+            _D('Gross P&L', '${(trade.grossPnl ?? 0) >= 0 ? '+' : ''}\$${fmt.format(trade.grossPnl ?? 0)}'),
+            _D('Commission', '-\$${fmt.format(trade.commission ?? 0)}'),
+          ]),
+        ],
+      ),
+    );
+  }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

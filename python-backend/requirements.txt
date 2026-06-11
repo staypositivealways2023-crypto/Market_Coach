@@ -1,12 +1,13 @@
 # FastAPI and server
 fastapi==0.115.5
+apscheduler>=3.10.0
 uvicorn[standard]==0.34.0
 slowapi>=0.1.9
 pydantic==2.10.5
 pydantic-settings==2.7.1
 
 # Market data APIs
-yfinance==0.2.50
+yfinance>=0.2.61
 aiohttp==3.11.11
 
 # AI/ML APIs
@@ -30,7 +31,7 @@ firebase-admin==6.6.0
 vaderSentiment==3.3.2
 # FinBERT (Phase C) — enabled when FINBERT_ENABLED=true in Railway env.
 transformers>=4.40.0
-torch
+torch --index-url https://download.pytorch.org/whl/cpu
 
 # Phase 9 — CrewAI Agent Swarm
 crewai>=0.80.0

@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Claude 3.5 Sonnet for chat — quality matters here; Haiku is used for analysis/portfolio
-CHAT_MODEL = "claude-3-5-sonnet-20241022"
+# Claude Haiku for chat — fast and cost-efficient.
+CHAT_MODEL = "claude-haiku-4-5-20251001"
 CHAT_MAX_TOKENS = 1024
 
 

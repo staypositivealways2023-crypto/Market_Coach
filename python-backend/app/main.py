@@ -20,9 +20,12 @@ from app.routers import vision as vision_router
 from app.routers import orderbook as orderbook_router
 from app.routers import market_stream as market_stream_router
 from app.routers import backtest as backtest_router
+from app.routers import accuracy as accuracy_router
+from app.routers import uip as uip_router
 from app.config import settings
 from app.utils.logger import setup_logger
 from app.utils.rate_limit import limiter
+from app.scheduler import start_scheduler, stop_scheduler
 
 # Setup logging
 logger = setup_logger(__name__)
@@ -44,8 +47,17 @@ async def lifespan(app: FastAPI):
             )
     except Exception as _auth_exc:
         logger.warning(f"[startup] Auth validation error: {_auth_exc}")
+    # Start background scheduler (outcome checker, accuracy snapshots)
+    try:
+        start_scheduler()
+    except Exception as _sched_exc:
+        logger.warning(f"[startup] Scheduler failed to start: {_sched_exc}")
     yield
     logger.info("Shutting down MarketCoach Backend API...")
+    try:
+        stop_scheduler()
+    except Exception:
+        pass
 
 
 # Create FastAPI app
@@ -93,6 +105,8 @@ app.include_router(vision_router.router,         prefix="/api/analyst",    tags=
 app.include_router(orderbook_router.router,      prefix="/api/market",     tags=["Order Book & Options"])
 app.include_router(market_stream_router.router,  prefix="/api/market",     tags=["Market Stream"])
 app.include_router(backtest_router.router,       prefix="/api/backtest",   tags=["Backtest"])
+app.include_router(accuracy_router.router,      prefix="/api/analyst",    tags=["Accuracy"])
+app.include_router(uip_router.router,           prefix="/api/uip",        tags=["User Intelligence Profile"])
 
 
 @app.get("/")

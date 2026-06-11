@@ -1,30 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../features/chart/screens/asset_chart_screen.dart';
 import '../../models/stock_summary.dart';
 import '../../providers/usage_analytics_provider.dart';
 import '../../services/backend_service.dart';
 import '../../services/usage_analytics_service.dart';
-import '../../widgets/glass_card.dart';
+import '../../theme/app_tokens.dart';
 import '../../widgets/subscription_gate.dart';
-import '../../features/chart/screens/asset_chart_screen.dart';
-
-// ── Theme constants ───────────────────────────────────────────────────────────
-const _bg = Color(0xFF0D131A);
-const _cardBg = Color(0xFF111925);
-const _accent = Color(0xFF12A28C);
-const _textDim = Color(0xFF8A9BB5);
-
-Widget _spacedGlassCard({
-  required EdgeInsetsGeometry margin,
-  EdgeInsetsGeometry? padding,
-  required Widget child,
-}) {
-  return Padding(
-    padding: margin,
-    child: GlassCard(padding: padding, child: child),
-  );
-}
+import '../../widgets/ui/app_card.dart';
+import '../../widgets/ui/delta_badge.dart';
+import '../../widgets/ui/section_header.dart';
+import '../../widgets/ui/ticker_avatar.dart';
 
 class ScreenerScreen extends ConsumerStatefulWidget {
   const ScreenerScreen({super.key});
@@ -33,21 +20,29 @@ class ScreenerScreen extends ConsumerStatefulWidget {
   ConsumerState<ScreenerScreen> createState() => _ScreenerScreenState();
 }
 
+class _ScreenerCacheEntry {
+  final List<Map<String, dynamic>> results;
+  final DateTime savedAt;
+
+  const _ScreenerCacheEntry({required this.results, required this.savedAt});
+
+  bool get isFresh => DateTime.now().difference(savedAt) < const Duration(minutes: 5);
+}
+
 class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
   final _backend = BackendService();
 
-  // ── Filter state ─────────────────────────────────────────────────────────
-  String _assetType = 'all'; // all | stock | crypto
-  String? _sector; // null = all sectors
-  String? _signal; // null | OVERSOLD | OVERBOUGHT | NEUTRAL
-  String _sortBy = 'change_percent'; // change_percent | volume | rsi
+  static final Map<String, _ScreenerCacheEntry> _memoryCache = {};
+
+  String _assetType = 'all';
+  String? _sector;
+  String? _signal;
+  String _sortBy = 'change_percent';
 
   List<Map<String, dynamic>> _results = [];
   bool _loading = false;
+  bool _showingCache = false;
   String? _error;
-
-  // ── Request versioning — prevents a stale earlier request from overwriting
-  // a newer one when the user changes filters quickly.
   int _requestVersion = 0;
 
   static const _sectors = [
@@ -66,14 +61,30 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
     _runScreener();
   }
 
+  String get _cacheKey =>
+      '$_assetType|${_sector ?? "all"}|${_signal ?? "all"}|$_sortBy';
+
   Future<void> _runScreener() async {
     final myVersion = ++_requestVersion;
+    final cacheKey = _cacheKey;
+    final cached = _memoryCache[cacheKey];
+
     setState(() {
-      _loading = true;
+      if (cached != null) {
+        _results = cached.results;
+        _showingCache = true;
+        _loading = !cached.isFresh;
+      } else {
+        _loading = true;
+        _showingCache = false;
+      }
       _error = null;
     });
-    // Log feature usage
+
+    if (cached?.isFresh == true) return;
+
     ref.read(usageAnalyticsProvider)?.logFeatureUsed(UsageFeature.screener);
+
     try {
       final results = await _backend.getScreenerResults(
         assetType: _assetType,
@@ -82,46 +93,28 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
         sortBy: _sortBy,
         limit: 30,
       );
-      // Discard results if a newer request was issued while we were waiting.
       if (!mounted || myVersion != _requestVersion) return;
+      if (results.isNotEmpty) {
+        _memoryCache[cacheKey] = _ScreenerCacheEntry(
+          results: results,
+          savedAt: DateTime.now(),
+        );
+      }
       setState(() {
-        _results = results;
+        if (results.isNotEmpty || cached == null) {
+          _results = results;
+        }
         _loading = false;
+        _showingCache = results.isEmpty && cached != null;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted || myVersion != _requestVersion) return;
       setState(() {
-        _error = 'Failed to load screener results.';
+        _error = _results.isEmpty ? 'Failed to load screener results.' : null;
         _loading = false;
       });
     }
   }
-
-  // ── Helpers ────────────────────────────────────────────────────────────────
-
-  Color _changeColor(double? v) => v == null
-      ? _textDim
-      : (v >= 0 ? const Color(0xFF26C96F) : const Color(0xFFEF4444));
-
-  Color _rsiColor(double? rsi) {
-    if (rsi == null) return _textDim;
-    if (rsi <= 35) return const Color(0xFF26C96F); // oversold → green
-    if (rsi >= 65) return const Color(0xFFEF4444); // overbought → red
-    return _textDim;
-  }
-
-  Color _signalColor(String? signal) {
-    switch (signal) {
-      case 'OVERSOLD':
-        return const Color(0xFF26C96F);
-      case 'OVERBOUGHT':
-        return const Color(0xFFEF4444);
-      default:
-        return _textDim;
-    }
-  }
-
-  // ── Navigate to chart ──────────────────────────────────────────────────────
 
   void _openChart(Map<String, dynamic> row) {
     final sym = row['symbol'] as String? ?? '';
@@ -140,88 +133,95 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
     );
   }
 
-  // ── Widgets ────────────────────────────────────────────────────────────────
+  Color _signalColor(String? signal) {
+    switch (signal) {
+      case 'OVERSOLD':
+        return AppColors.upInk;
+      case 'OVERBOUGHT':
+        return AppColors.downInk;
+      default:
+        return AppColors.text3;
+    }
+  }
+
+  Color _rsiColor(double? rsi) {
+    if (rsi == null) return AppColors.text3;
+    if (rsi <= 35) return AppColors.upInk;
+    if (rsi >= 65) return AppColors.downInk;
+    return AppColors.text3;
+  }
+
+  void _setFilter(VoidCallback update) {
+    setState(update);
+    _runScreener();
+  }
+
+  Widget _header() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+      child: AppCard(
+        depth: 2,
+        padding: const EdgeInsets.all(18),
+        gradient: AppGradients.accentHero,
+        borderColor: AppColors.accentDeep,
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppColors.accentSoft,
+                borderRadius: BorderRadius.circular(AppRadius.r1),
+                border: Border.all(color: AppColors.accentDeep),
+              ),
+              child: const Icon(
+                Icons.manage_search_rounded,
+                color: AppColors.accentInk,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('SMART SCREENER', style: AppText.caps()),
+                  const SizedBox(height: 5),
+                  Text('Find trade setups faster', style: AppText.h3),
+                ],
+              ),
+            ),
+            _StatusPill(
+              label: _loading
+                  ? (_showingCache ? 'Refreshing' : 'Scanning')
+                  : '${_results.length} found',
+              active: _loading,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _filterRow() {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
       child: Row(
         children: [
-          // Asset type
-          _chip(
-            'All',
-            _assetType == 'all',
-            () => setState(() {
-              _assetType = 'all';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 6),
-          _chip(
-            'Stocks',
-            _assetType == 'stock',
-            () => setState(() {
-              _assetType = 'stock';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 6),
-          _chip(
-            'Crypto',
-            _assetType == 'crypto',
-            () => setState(() {
-              _assetType = 'crypto';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 12),
-          // Signal
-          _chip(
-            'Oversold',
-            _signal == 'OVERSOLD',
-            () => setState(() {
-              _signal = _signal == 'OVERSOLD' ? null : 'OVERSOLD';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 6),
-          _chip(
-            'Overbought',
-            _signal == 'OVERBOUGHT',
-            () => setState(() {
-              _signal = _signal == 'OVERBOUGHT' ? null : 'OVERBOUGHT';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 12),
-          // Sort
-          _chip(
-            'Top Movers',
-            _sortBy == 'change_percent',
-            () => setState(() {
-              _sortBy = 'change_percent';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 6),
-          _chip(
-            'Volume',
-            _sortBy == 'volume',
-            () => setState(() {
-              _sortBy = 'volume';
-              _runScreener();
-            }),
-          ),
-          const SizedBox(width: 6),
-          _chip(
-            'RSI',
-            _sortBy == 'rsi',
-            () => setState(() {
-              _sortBy = 'rsi';
-              _runScreener();
-            }),
-          ),
+          _chip('All', _assetType == 'all', () => _setFilter(() => _assetType = 'all')),
+          _chip('Stocks', _assetType == 'stock', () => _setFilter(() => _assetType = 'stock')),
+          _chip('Crypto', _assetType == 'crypto', () => _setFilter(() => _assetType = 'crypto')),
+          const SizedBox(width: 8),
+          _chip('Oversold', _signal == 'OVERSOLD',
+              () => _setFilter(() => _signal = _signal == 'OVERSOLD' ? null : 'OVERSOLD')),
+          _chip('Overbought', _signal == 'OVERBOUGHT',
+              () => _setFilter(() => _signal = _signal == 'OVERBOUGHT' ? null : 'OVERBOUGHT')),
+          const SizedBox(width: 8),
+          _chip('Top movers', _sortBy == 'change_percent',
+              () => _setFilter(() => _sortBy = 'change_percent')),
+          _chip('Volume', _sortBy == 'volume', () => _setFilter(() => _sortBy = 'volume')),
+          _chip('RSI', _sortBy == 'rsi', () => _setFilter(() => _sortBy = 'rsi')),
         ],
       ),
     );
@@ -230,52 +230,44 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
   Widget _sectorRow() {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.only(left: 16, right: 16, bottom: 8),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
       child: Row(
         children: [
-          _chip(
-            'All Sectors',
-            _sector == null,
-            () => setState(() {
-              _sector = null;
-              _runScreener();
-            }),
-          ),
-          ..._sectors.map(
-            (s) => Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: _chip(
-                s,
-                _sector == s,
-                () => setState(() {
-                  _sector = _sector == s ? null : s;
-                  _runScreener();
-                }),
-              ),
+          _chip('All sectors', _sector == null, () => _setFilter(() => _sector = null)),
+          for (final sector in _sectors)
+            _chip(
+              sector,
+              _sector == sector,
+              () => _setFilter(() => _sector = _sector == sector ? null : sector),
             ),
-          ),
         ],
       ),
     );
   }
 
   Widget _chip(String label, bool active, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: active ? _accent.withOpacity(0.18) : _cardBg,
-          border: Border.all(color: active ? _accent : Colors.white12),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: active ? _accent : _textDim,
-            fontSize: 12,
-            fontWeight: active ? FontWeight.w600 : FontWeight.normal,
+    return Padding(
+      padding: const EdgeInsets.only(right: 7),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: active ? AppColors.accentSoft : AppColors.surface,
+            borderRadius: BorderRadius.circular(AppRadius.chip),
+            border: Border.all(
+              color: active ? AppColors.accentDeep : AppColors.line,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: AppText.label(
+              11,
+              color: active ? AppColors.accentInk : AppColors.text2,
+              weight: active ? FontWeight.w700 : FontWeight.w500,
+            ),
           ),
         ),
       ),
@@ -284,120 +276,57 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
 
   Widget _resultCard(Map<String, dynamic> row) {
     final sym = row['symbol'] as String? ?? '';
-    final sector = row['sector'] as String? ?? '';
-    final price = row['price'] as num?;
-    final chgPct = row['change_percent'] as num?;
+    final sector = row['sector'] as String? ?? row['asset_type'] as String? ?? '';
+    final price = (row['price'] as num?)?.toDouble();
+    final chgPct = (row['change_percent'] as num?)?.toDouble() ?? 0.0;
     final vol = row['volume'] as num?;
-    final rsi = row['rsi'] as num?;
+    final rsi = (row['rsi'] as num?)?.toDouble();
     final signal = row['signal'] as String?;
 
-    String _fmtVol(num? v) {
-      if (v == null) return '-';
-      if (v >= 1e9) return '${(v / 1e9).toStringAsFixed(1)}B';
-      if (v >= 1e6) return '${(v / 1e6).toStringAsFixed(1)}M';
-      if (v >= 1e3) return '${(v / 1e3).toStringAsFixed(0)}K';
-      return v.toStringAsFixed(0);
-    }
-
-    return GestureDetector(
-      onTap: () => _openChart(row),
-      child: _spacedGlassCard(
-        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: AppCard(
+        onTap: () => _openChart(row),
+        padding: const EdgeInsets.all(14),
+        radius: AppRadius.r1,
         child: Row(
           children: [
-            // Symbol + sector
+            TickerAvatar(ticker: sym, size: 40),
+            const SizedBox(width: 12),
             Expanded(
-              flex: 3,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    sym,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 15,
-                    ),
+                  Row(
+                    children: [
+                      Text(sym, style: AppText.mono(14, color: AppColors.text, weight: FontWeight.w700)),
+                      const SizedBox(width: 8),
+                      _MiniTag(label: signal ?? 'NEUTRAL', color: _signalColor(signal)),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    sector,
-                    style: const TextStyle(color: _textDim, fontSize: 11),
-                  ),
+                  const SizedBox(height: 4),
+                  Text(sector, style: AppText.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
                 ],
               ),
             ),
-            // Price + change
-            Expanded(
-              flex: 3,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    price != null
-                        ? '\$${price.toStringAsFixed(price >= 1000 ? 0 : 2)}'
-                        : '-',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w500,
-                      fontSize: 14,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    chgPct != null
-                        ? '${chgPct >= 0 ? '+' : ''}${chgPct.toStringAsFixed(2)}%'
-                        : '-',
-                    style: TextStyle(
-                      color: _changeColor(chgPct?.toDouble()),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            // RSI + signal + volume
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                // RSI badge
-                if (rsi != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _rsiColor(rsi.toDouble()).withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: _rsiColor(rsi.toDouble()).withOpacity(0.4),
-                      ),
-                    ),
-                    child: Text(
-                      'RSI ${rsi.toStringAsFixed(0)}',
-                      style: TextStyle(
-                        color: _rsiColor(rsi.toDouble()),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 4),
-                // Signal label
-                Text(
-                  signal ?? '-',
-                  style: TextStyle(color: _signalColor(signal), fontSize: 10),
+                Text(_formatPrice(price), style: AppText.price(14, weight: FontWeight.w600)),
+                const SizedBox(height: 5),
+                DeltaBadge(changePercent: chgPct, fontSize: 10),
+              ],
+            ),
+            const SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                _MiniTag(
+                  label: rsi == null ? 'RSI --' : 'RSI ${rsi.toStringAsFixed(0)}',
+                  color: _rsiColor(rsi),
                 ),
-                const SizedBox(height: 2),
-                // Volume
-                Text(
-                  'Vol ${_fmtVol(vol)}',
-                  style: const TextStyle(color: _textDim, fontSize: 10),
-                ),
+                const SizedBox(height: 5),
+                Text('Vol ${_formatCompact(vol)}', style: AppText.micro),
               ],
             ),
           ],
@@ -413,25 +342,28 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.search_off_rounded,
-              size: 48,
-              color: _textDim.withOpacity(0.5),
-            ),
+            const Icon(Icons.search_off_rounded, size: 46, color: AppColors.text4),
             const SizedBox(height: 12),
-            const Text(
-              'No results match your filters.',
-              style: TextStyle(color: _textDim, fontSize: 15),
-              textAlign: TextAlign.center,
-            ),
+            Text('No matching setups', style: AppText.h3),
             const SizedBox(height: 8),
-            const Text(
-              'Try removing the signal or sector filter.',
-              style: TextStyle(color: _textDim, fontSize: 12),
+            Text(
+              'Try removing the sector or signal filter.',
+              style: AppText.caption,
               textAlign: TextAlign.center,
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _loadingState() {
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 120),
+      itemCount: 6,
+      itemBuilder: (_, index) => const Padding(
+        padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: _ResultSkeleton(),
       ),
     );
   }
@@ -443,80 +375,189 @@ class _ScreenerScreenState extends ConsumerState<ScreenerScreen> {
       description:
           'Filter thousands of stocks and crypto by signal, sector, RSI, and more.',
       child: Scaffold(
-        backgroundColor: _bg,
+        backgroundColor: AppColors.bg,
         appBar: AppBar(
-          backgroundColor: _bg,
+          backgroundColor: AppColors.bg,
+          surfaceTintColor: Colors.transparent,
           elevation: 0,
           leading: IconButton(
-            icon: const Icon(
-              Icons.arrow_back_ios_new_rounded,
-              color: Colors.white,
-              size: 18,
-            ),
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.text, size: 18),
             onPressed: () => Navigator.pop(context),
           ),
-          title: const Text(
-            'Smart Screener',
-            style: TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-              fontSize: 18,
-            ),
-          ),
+          titleSpacing: 0,
+          title: Text('Smart Screener', style: AppText.h4),
         ),
         body: Column(
           children: [
+            _header(),
             _filterRow(),
             _sectorRow(),
-            const Divider(color: Colors.white10, height: 1),
-            // Results count + loading indicator
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Row(
-                children: [
-                  if (_loading)
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: _accent,
-                      ),
-                    )
-                  else
-                    Text(
-                      '${_results.length} results',
-                      style: const TextStyle(color: _textDim, fontSize: 12),
-                    ),
-                  const Spacer(),
-                  if (_loading)
-                    const Text(
-                      'Scanning + computing RSI...',
-                      style: TextStyle(color: _textDim, fontSize: 11),
-                    ),
-                ],
+            SectionHeader(
+              title: 'Results',
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+              trailing: Text(
+                _showingCache ? 'Cached results' : (_loading ? 'Refreshing...' : 'Live scan'),
+                style: AppText.caption,
               ),
             ),
-            // Body
             Expanded(
               child: _error != null
-                  ? Center(
-                      child: Text(
-                        _error!,
-                        style: const TextStyle(color: Color(0xFFEF4444)),
-                      ),
-                    )
+                  ? Center(child: Text(_error!, style: AppText.body.copyWith(color: AppColors.downInk)))
+                  : _results.isEmpty && _loading
+                      ? _loadingState()
                   : _results.isEmpty && !_loading
-                  ? _emptyState()
-                  : ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 120),
-                      itemCount: _results.length,
-                      itemBuilder: (_, i) => _resultCard(_results[i]),
-                    ),
+                      ? _emptyState()
+                      : ListView.builder(
+                          padding: const EdgeInsets.only(bottom: 120),
+                          itemCount: _results.length,
+                          itemBuilder: (_, i) => _resultCard(_results[i]),
+                        ),
             ),
           ],
         ),
-      ), // Scaffold
-    ); // SubscriptionGateScreen
+      ),
+    );
   }
+}
+
+class _ResultSkeleton extends StatelessWidget {
+  const _ResultSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      radius: AppRadius.r1,
+      child: Row(
+        children: [
+          const _SkeletonCircle(size: 40),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _SkeletonBar(width: 86, height: 13),
+                SizedBox(height: 7),
+                _SkeletonBar(width: 132, height: 10),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: const [
+              _SkeletonBar(width: 64, height: 13),
+              SizedBox(height: 7),
+              _SkeletonBar(width: 52, height: 18),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SkeletonCircle extends StatelessWidget {
+  final double size;
+
+  const _SkeletonCircle({required this.size});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: const BoxDecoration(
+        color: AppColors.surface3,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+}
+
+class _SkeletonBar extends StatelessWidget {
+  final double width;
+  final double height;
+
+  const _SkeletonBar({required this.width, required this.height});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: AppColors.surface3,
+        borderRadius: BorderRadius.circular(99),
+      ),
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final String label;
+  final bool active;
+
+  const _StatusPill({required this.label, required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: active ? AppColors.warn.withValues(alpha: 0.14) : AppColors.upSoft,
+        borderRadius: BorderRadius.circular(AppRadius.r1),
+        border: Border.all(
+          color: active
+              ? AppColors.warn.withValues(alpha: 0.35)
+              : AppColors.up.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        label,
+        style: AppText.mono(
+          10,
+          color: active ? AppColors.warn : AppColors.upInk,
+          weight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniTag extends StatelessWidget {
+  final String label;
+  final Color color;
+
+  const _MiniTag({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.28)),
+      ),
+      child: Text(
+        label,
+        style: AppText.mono(9, color: color, weight: FontWeight.w700),
+      ),
+    );
+  }
+}
+
+String _formatPrice(double? value) {
+  if (value == null || value <= 0) return '--';
+  return '\$${value.toStringAsFixed(value >= 1000 ? 0 : value < 1 ? 4 : 2)}';
+}
+
+String _formatCompact(num? value) {
+  if (value == null) return '--';
+  final v = value.toDouble();
+  if (v >= 1e9) return '${(v / 1e9).toStringAsFixed(1)}B';
+  if (v >= 1e6) return '${(v / 1e6).toStringAsFixed(1)}M';
+  if (v >= 1e3) return '${(v / 1e3).toStringAsFixed(0)}K';
+  return v.toStringAsFixed(0);
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../widgets/chart/chart_type_selector.dart';
+import '../widgets/market_chart.dart' show TradeDrawingMode;
 
 class ChartToolbar extends StatelessWidget {
   final ChartType chartType;
@@ -14,6 +15,12 @@ class ChartToolbar extends StatelessWidget {
   final bool showVWAP;
   final VoidCallback? onVwapToggle;
 
+  /// Trade-zone drawing mode (long / short / none).
+  final TradeDrawingMode drawingMode;
+
+  /// Called when the user taps Long or Short draw tool.
+  final ValueChanged<TradeDrawingMode>? onDrawingModeChanged;
+
   const ChartToolbar({
     super.key,
     required this.chartType,
@@ -23,6 +30,8 @@ class ChartToolbar extends StatelessWidget {
     this.onDeepAiTap,
     this.showVWAP = false,
     this.onVwapToggle,
+    this.drawingMode = TradeDrawingMode.none,
+    this.onDrawingModeChanged,
   });
 
   @override
@@ -81,6 +90,31 @@ class ChartToolbar extends StatelessWidget {
               ),
             ),
           ),
+        // ── Trade-zone drawing tools ───────────────────────────────────────
+        if (onDrawingModeChanged != null) ...[
+          _TradeToolButton(
+            label: 'Long',
+            color: const Color(0xFF00C896),
+            active: drawingMode == TradeDrawingMode.long,
+            onTap: () => onDrawingModeChanged!(
+              drawingMode == TradeDrawingMode.long
+                  ? TradeDrawingMode.none
+                  : TradeDrawingMode.long,
+            ),
+          ),
+          const SizedBox(width: 2),
+          _TradeToolButton(
+            label: 'Short',
+            color: const Color(0xFFFF4D6A),
+            active: drawingMode == TradeDrawingMode.short,
+            onTap: () => onDrawingModeChanged!(
+              drawingMode == TradeDrawingMode.short
+                  ? TradeDrawingMode.none
+                  : TradeDrawingMode.short,
+            ),
+          ),
+          const SizedBox(width: 2),
+        ],
         // ── Deep AI Analysis button (Phase 9) ─────────────────────────────
         if (onDeepAiTap != null)
           GestureDetector(
@@ -113,6 +147,50 @@ class ChartToolbar extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _TradeToolButton extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _TradeToolButton({
+    required this.label,
+    required this.color,
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        decoration: BoxDecoration(
+          color: active
+              ? color.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: active
+                ? color.withValues(alpha: 0.60)
+                : Colors.white12,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: active ? color : Colors.white54,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.3,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -12,6 +12,7 @@ import '../../providers/analysis_provider.dart';
 import '../../providers/market_data_provider.dart';
 import '../../providers/usage_analytics_provider.dart';
 import '../../services/usage_analytics_service.dart';
+import '../../widgets/accuracy_dashboard.dart';
 import './_enhanced_analysis_display.dart';
 import 'alerts_screen.dart';
 
@@ -260,7 +261,12 @@ class _AnalysisBody extends ConsumerWidget {
             _SymbolHeader(symbol: symbol, analysis: analysis),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: EnhancedAnalysisDisplay(analysis: analysis, onRefresh: onRefresh),
+              child: Column(
+                children: [
+                  EnhancedAnalysisDisplay(analysis: analysis, onRefresh: onRefresh),
+                  AccuracyDashboard(symbol: symbol),
+                ],
+              ),
             ),
           ],
         ),

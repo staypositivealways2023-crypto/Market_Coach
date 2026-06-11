@@ -1,4 +1,29 @@
 {
-  "indexes": [],
+  "indexes": [
+    {
+      "collectionGroup": "paper_trade_orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "opened_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "paper_trade_orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "closed_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "paper_trade_orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "symbol", "order": "ASCENDING" }
+      ]
+    }
+  ],
   "fieldOverrides": []
 }

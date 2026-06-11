@@ -1,3 +1,6 @@
+# Unrelated local directories
+my-video/
+
 # Miscellaneous
 *.class
 *.log

@@ -97,6 +97,14 @@ class MarketDataService {
       onListen: () {
         try {
           channel = WebSocketChannel.connect(uri);
+          // web_socket_channel 3.x: handle ready rejection to prevent
+          // unhandled exceptions when the server closes before upgrade.
+          channel.ready.catchError((e) {
+            if (kDebugMode) {
+              debugPrint('[MarketDataService] WS ready error: $e');
+            }
+            if (!controller.isClosed) controller.close();
+          });
           channel.stream.listen(
             (raw) {
               try {

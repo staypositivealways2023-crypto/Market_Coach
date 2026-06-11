@@ -20,6 +20,9 @@ Categories (Phase 4 additions):
   trade_history      — symbols analysed + crew output summaries
   risk_profile       — position sizing habits, stop-loss adherence patterns
   watchlist_patterns — symbols repeatedly returned to / watched closely
+
+Categories (Persistent Analyst additions):
+  signal_calibration — per-user/symbol logistic regression weights (managed by SignalCalibrationService)
 """
 
 import logging

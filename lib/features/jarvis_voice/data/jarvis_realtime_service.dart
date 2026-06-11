@@ -76,12 +76,16 @@ class JarvisRealtimeService {
       await close();
     }
 
-    // Build proxy URL — token in query param (works on web + mobile)
+    // Build proxy URL — Firebase token + ephemeral token in query params.
+    // The backend uses the ephemeral token to connect to OpenAI so the
+    // pre-configured session (with Jarvis instructions + tools) is used.
     final encodedToken = Uri.encodeQueryComponent(firebaseToken);
+    final encodedEphemeral = Uri.encodeQueryComponent(bootstrap.openaiEphemeralToken);
     final proxyUri = Uri.parse(
       '${APIConfig.backendWsUrl}/api/voice/realtime/ws'
       '?token=$encodedToken'
-      '&model=${Uri.encodeQueryComponent(bootstrap.openaiModel)}',
+      '&model=${Uri.encodeQueryComponent(bootstrap.openaiModel)}'
+      '&ephemeral_token=$encodedEphemeral',
     );
 
     dev.log('[Realtime] ② connecting to backend proxy: ${proxyUri.host}${proxyUri.path}', name: 'JarvisRealtime');

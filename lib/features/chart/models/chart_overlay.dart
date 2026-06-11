@@ -1,5 +1,44 @@
 import 'package:flutter/material.dart';
 
+enum TradeType { long, short }
+
+/// A user-drawn trade zone with entry, take-profit, and stop-loss levels.
+class TradeZone {
+  final String id;
+  final TradeType type;
+  final double entryPrice;
+  final double targetPrice;
+  final double stopPrice;
+
+  const TradeZone({
+    required this.id,
+    required this.type,
+    required this.entryPrice,
+    required this.targetPrice,
+    required this.stopPrice,
+  });
+
+  TradeZone copyWith({
+    double? entryPrice,
+    double? targetPrice,
+    double? stopPrice,
+  }) {
+    return TradeZone(
+      id: id,
+      type: type,
+      entryPrice: entryPrice ?? this.entryPrice,
+      targetPrice: targetPrice ?? this.targetPrice,
+      stopPrice: stopPrice ?? this.stopPrice,
+    );
+  }
+
+  double get riskReward {
+    final risk = (entryPrice - stopPrice).abs();
+    final reward = (targetPrice - entryPrice).abs();
+    return risk > 0 ? reward / risk : 0;
+  }
+}
+
 /// A single entry or exit signal marker to paint on the candlestick chart.
 ///
 /// [candleIndex] is the absolute index into the candles list.
@@ -72,6 +111,12 @@ class OverlayData {
   /// Drawn as solid left-labelled horizontal lines.
   final List<TradeLevel> tradeLevels;
 
+  /// User-drawn trade zones (long / short).
+  final List<TradeZone> tradeZones;
+
+  /// Live draft zone being drawn by the user (null = no active drawing).
+  final TradeZone? draftZone;
+
   const OverlayData({
     this.maLines = const [],
     this.bollinger,
@@ -81,5 +126,7 @@ class OverlayData {
     this.currentPriceLine,
     this.signalMarkers = const [],
     this.tradeLevels = const [],
+    this.tradeZones = const [],
+    this.draftZone,
   });
 }

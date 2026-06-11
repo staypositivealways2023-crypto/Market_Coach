@@ -10,7 +10,7 @@ class OverlayPainter extends CustomPainter {
   final bool showRSI;
   final bool showMACD;
 
-  static const _rightPad = 52.0;
+  static const _rightPad = 82.0;
 
   OverlayPainter(this.controller, this.overlays,
       {this.showRSI = false, this.showMACD = false})
@@ -72,15 +72,30 @@ class OverlayPainter extends CustomPainter {
       _drawCurrentPriceLine(canvas, size, overlays.currentPriceLine!, yForPrice);
     }
 
+    // Draw user trade zones (long / short)
+    for (final zone in overlays.tradeZones) {
+      _drawTradeZone(canvas, size, zone, yForPrice, isDraft: false);
+    }
+    if (overlays.draftZone != null) {
+      _drawTradeZone(canvas, size, overlays.draftZone!, yForPrice, isDraft: true);
+    }
+
     // Draw signal markers (buy ▲ / sell ▼) inside the chart clip
-    if (overlays.signalMarkers.isNotEmpty) {
+    final hasPositionBox =
+        overlays.tradeZones.isNotEmpty || overlays.draftZone != null;
+
+    if (!hasPositionBox && overlays.signalMarkers.isNotEmpty) {
       _drawSignalMarkers(canvas, size, startIdx, yForPrice);
     }
 
     canvas.restore();
 
     // Draw pattern markers (outside clip for labels)
-    _drawPatternMarkers(canvas, size, startIdx, yForPrice);
+    if (!hasPositionBox) {
+      _drawPatternMarkers(canvas, size, startIdx, yForPrice);
+    } else {
+      controller.patternHitTargets.clear();
+    }
   }
 
   // ─── AI trade-plan level lines ──────────────────────────────────────────────
@@ -155,6 +170,246 @@ class OverlayPainter extends CustomPainter {
     if (p >= 10000) return '\$${p.toStringAsFixed(0)}';
     if (p >= 1)     return '\$${p.toStringAsFixed(2)}';
     return '\$${p.toStringAsFixed(4)}';
+  }
+
+  // ─── User-drawn trade zones ─────────────────────────────────────────────────
+
+  void _drawTradeZone(Canvas canvas, Size size, TradeZone zone,
+      double Function(double) yForPrice, {required bool isDraft}) {
+    const green = Color(0xFF00C896);
+    const red   = Color(0xFFFF4D6A);
+    const white = Color(0xFFFFFFFF);
+
+    final isLong   = zone.type == TradeType.long;
+    final profitClr = isLong ? green : red;
+    final lossClr   = isLong ? red : green;
+
+    final yEntry  = yForPrice(zone.entryPrice);
+    final yTarget = yForPrice(zone.targetPrice);
+    final yStop   = yForPrice(zone.stopPrice);
+    final drawW   = size.width - _rightPad;
+    final alpha   = isDraft ? 0.58 : 0.82;
+
+    // ── Profit band (green for long, red for short) ──
+    final profitTop    = min(yEntry, yTarget);
+    final profitBottom = max(yEntry, yTarget);
+    canvas.drawRect(
+      Rect.fromLTRB(0, profitTop, drawW, profitBottom),
+      Paint()..color = profitClr.withValues(alpha: 0.075 * alpha),
+    );
+
+    // ── Loss band (red for long, green for short) ──
+    final lossTop    = min(yEntry, yStop);
+    final lossBottom = max(yEntry, yStop);
+    canvas.drawRect(
+      Rect.fromLTRB(0, lossTop, drawW, lossBottom),
+      Paint()..color = lossClr.withValues(alpha: 0.075 * alpha),
+    );
+
+    final linePaint = Paint()..strokeWidth = 1.05..style = PaintingStyle.stroke;
+
+    // ── Take-profit line ──
+    canvas.drawLine(
+      Offset(0, yTarget), Offset(drawW, yTarget),
+      linePaint..color = profitClr.withValues(alpha: 0.82 * alpha),
+    );
+    // ── Stop-loss line ──
+    canvas.drawLine(
+      Offset(0, yStop), Offset(drawW, yStop),
+      linePaint..color = lossClr.withValues(alpha: 0.82 * alpha),
+    );
+    // ── Entry line (dashed white) ──
+    _drawDashedLine(canvas, Offset(0, yEntry), Offset(drawW, yEntry),
+        white.withValues(alpha: 0.62 * alpha));
+
+    void drawZoneText(String label, double top, double bottom, Color color) {
+      if ((bottom - top).abs() < 18) return;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            color: color.withValues(alpha: 0.44 * alpha),
+            fontSize: 9,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout();
+      tp.paint(
+        canvas,
+        Offset(max(8, drawW - tp.width - 10), (top + bottom) / 2 - tp.height / 2),
+      );
+    }
+
+    void drawPriceTag(double y, Color color, String label, double price) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '$label ${_fmtPrice(price)}',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 9,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout(maxWidth: _rightPad - 8);
+
+      const padX = 5.0;
+      const padY = 3.0;
+      final tagW = min(_rightPad - 5, tp.width + padX * 2);
+      final tagH = tp.height + padY * 2;
+      final top = (y - tagH / 2).clamp(1.0, _chartH(size) - tagH - 1.0);
+      final rect = Rect.fromLTWH(drawW + 3, top, tagW, tagH);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+        Paint()..color = color.withValues(alpha: isDraft ? 0.62 : 0.86),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+        Paint()
+          ..color = color.withValues(alpha: 0.95)
+          ..strokeWidth = 0.8
+          ..style = PaintingStyle.stroke,
+      );
+      tp.paint(canvas, Offset(rect.left + padX, rect.top + padY));
+    }
+
+    drawZoneText('Reward', profitTop, profitBottom, profitClr);
+    drawZoneText('Risk', lossTop, lossBottom, lossClr);
+    drawPriceTag(yTarget, profitClr, 'TP', zone.targetPrice);
+    drawPriceTag(yEntry, const Color(0xFF6B7280), 'Entry', zone.entryPrice);
+    drawPriceTag(yStop, lossClr, 'SL', zone.stopPrice);
+
+    if (!isDraft && zone.riskReward > 0) {
+      final rrTp = TextPainter(
+        text: TextSpan(
+          text: 'R/R ${zone.riskReward.toStringAsFixed(2)}',
+          style: TextStyle(
+            color: white.withValues(alpha: 0.48),
+            fontSize: 9,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout();
+      rrTp.paint(canvas, Offset(drawW - rrTp.width - 10, yEntry + 6));
+    }
+
+    // ── Labels ──
+    final hideLegacyLabels = zone.id != '__legacy__';
+    void drawLabel(double y, Color color, String tag, String price, String pct) {
+      if (hideLegacyLabels) return;
+      final tp = TextPainter(
+        text: TextSpan(
+          children: [
+            TextSpan(
+              text: '$tag  ',
+              style: TextStyle(
+                color: color.withValues(alpha: 0.95),
+                fontSize: 8.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            TextSpan(
+              text: _fmtPrice(double.parse(price)),
+              style: TextStyle(
+                color: white.withValues(alpha: 0.75),
+                fontSize: 8.0,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (pct.isNotEmpty)
+              TextSpan(
+                text: '  $pct',
+                style: TextStyle(
+                  color: color.withValues(alpha: 0.80),
+                  fontSize: 7.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout();
+
+      const pH = 5.0; const pV = 2.5;
+      final bgRect = Rect.fromLTWH(4, y - tp.height / 2 - pV,
+          tp.width + pH * 2, tp.height + pV * 2);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(bgRect, const Radius.circular(3)),
+        Paint()..color = color.withValues(alpha: 0.18),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(bgRect, const Radius.circular(3)),
+        Paint()
+          ..color = color.withValues(alpha: 0.45)
+          ..strokeWidth = 0.7
+          ..style = PaintingStyle.stroke,
+      );
+      tp.paint(canvas, Offset(4 + pH, y - tp.height / 2));
+    }
+
+    String pctFmt(double pct) {
+      final sign = pct >= 0 ? '+' : '';
+      return '$sign${pct.toStringAsFixed(2)}%';
+    }
+    final tgtPct = (zone.targetPrice - zone.entryPrice) / zone.entryPrice * 100;
+    final slPct  = (zone.stopPrice  - zone.entryPrice) / zone.entryPrice * 100;
+
+    drawLabel(yTarget, profitClr, isLong ? 'TP' : 'SL',
+        zone.targetPrice.toStringAsFixed(zone.targetPrice < 10 ? 4 : 2),
+        pctFmt(tgtPct));
+    drawLabel(yEntry, white, 'ENTRY',
+        zone.entryPrice.toStringAsFixed(zone.entryPrice < 10 ? 4 : 2), '');
+    drawLabel(yStop, lossClr, isLong ? 'SL' : 'TP',
+        zone.stopPrice.toStringAsFixed(zone.stopPrice < 10 ? 4 : 2),
+        pctFmt(slPct));
+
+    // ── R:R label centred in profit band ──
+    final rrStr = hideLegacyLabels ? '' : 'R:R  1 : ${zone.riskReward.toStringAsFixed(2)}';
+    final rrTp = TextPainter(
+      text: TextSpan(
+        text: rrStr,
+        style: TextStyle(
+          color: profitClr.withValues(alpha: 0.85),
+          fontSize: 8.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+    )..layout();
+    final rrY = (profitTop + profitBottom) / 2;
+    rrTp.paint(canvas, Offset(drawW / 2 - rrTp.width / 2, rrY - rrTp.height / 2));
+
+    // ── Drag handles (circles at right edge of each line) ──
+    void drawHandle(double y, Color color) {
+      if (hideLegacyLabels) return;
+      canvas.drawCircle(Offset(drawW - 6, y), 5.5,
+          Paint()..color = color.withValues(alpha: 0.22));
+      canvas.drawCircle(Offset(drawW - 6, y), 5.5,
+          Paint()
+            ..color = color.withValues(alpha: 0.85)
+            ..strokeWidth = 1.4
+            ..style = PaintingStyle.stroke);
+    }
+    drawHandle(yTarget, profitClr);
+    drawHandle(yEntry,  white);
+    drawHandle(yStop,   lossClr);
+  }
+
+  void _drawDashedLine(Canvas canvas, Offset p1, Offset p2, Color color) {
+    const dash = 5.0; const gap = 3.0;
+    final paint = Paint()..color = color..strokeWidth = 1.0;
+    final dx = p2.dx - p1.dx;
+    final total = dx.abs();
+    var x = p1.dx;
+    bool drawing = true;
+    while (x < p1.dx + total) {
+      final end = drawing ? (x + dash).clamp(p1.dx, p2.dx) : (x + gap).clamp(p1.dx, p2.dx);
+      if (drawing) canvas.drawLine(Offset(x, p1.dy), Offset(end, p1.dy), paint);
+      x = end;
+      drawing = !drawing;
+    }
   }
 
   // ─── Signal markers (buy ▲ / sell ▼) ───────────────────────────────────────
